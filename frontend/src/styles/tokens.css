@@ -1,0 +1,56 @@
+/* Design tokens. Dark theme follows the OS unless forced with data-theme on <html>. */
+:root {
+  --bg: #f5f6f8;
+  --panel: #ffffff;
+  --text: #1c2330;
+  --muted: #5f6b7c;
+  --line: #dde1e8;
+  --soft: #eef0f4;
+  --accent: #4f46e5;
+  --on-accent: #ffffff;
+
+  --cur: #2e9e5b;
+  --hist: #8a93a0;
+  --disp: #d99a00;
+  --rej: #d64545;
+  --plan: #3b82f6;
+  --purple: #8b5cf6;
+  --replace: #d97706;
+  --resolve: #0f9d8a;
+  --flag: #c026d3;
+  --neutral: #9aa3b2;
+
+  --radius: 10px;
+  --radius-sm: 7px;
+  --shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+  --focus: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent);
+  --font: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --mono: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  --gutter: 16px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg: #10141b;
+    --panel: #171c25;
+    --text: #e6e9ef;
+    --muted: #94a0b2;
+    --line: #2a3140;
+    --soft: #1f2531;
+    --accent: #8b8bff;
+    --on-accent: #10141b;
+    --shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+  }
+}
+
+:root[data-theme='dark'] {
+  --bg: #10141b;
+  --panel: #171c25;
+  --text: #e6e9ef;
+  --muted: #94a0b2;
+  --line: #2a3140;
+  --soft: #1f2531;
+  --accent: #8b8bff;
+  --on-accent: #10141b;
+  --shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+}

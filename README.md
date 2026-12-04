@@ -1,0 +1,195 @@
+# MemoryMesh — conflict-aware long-term AI memory
+
+Most agent memory is `store → retrieve → generate`. MemoryMesh adds the missing step: **belief revision**.
+For every new statement it decides whether to **replace, modify, coexist with, reinforce, or reject** what it
+already believes, and it records *why*, with numbers.
+
+```
+"Server A uses Python 3.10."          →  NEW        3.10 valid from 2024-01-10
+"Server A migrated to Python 3.12."   →  REPLACE    3.10 becomes *historical* (ends 2024-06-01); 3.12 is *current*
+"Server A uses Python 3.9." (rumor)   →  REJECT     quarantined, kept for audit
+```
+
+## Architecture
+
+```
+pro/
+├─ backend/                      Python 3.9+
+│  ├─ pyproject.toml             core has ZERO dependencies; `[api]` extra adds FastAPI/uvicorn
+│  ├─ memorymesh/
+│  │  ├─ core/                   domain (pure stdlib)
+│  │  │  ├─ models.py params.py schema.py trust.py calibration.py
+│  │  │  └─ engine/              the engine, split by responsibility and composed as mixins
+│  │  │     mesh.py (facade) · store.py (indexes, clock, aliases) · confidence.py (noisy-OR, decay, learned volatility)
+│  │  │     scoring.py (conflict score) · pipeline.py (ingest, scoped dry-run preview) · revision.py (the decisions)
+│  │  │     review.py (dependency propagation, review queue) · views.py (snapshot) · persistence.py (atomic JSON)
+│  │  ├─ nlp/extractor.py        rules → structured claims (optional LLM extractor, untested)
+│  │  ├─ query/                  ask · lookup · compose · profile · diff · explain · intent · context · counterfactual
+│  │  ├─ eval/                   benchmark · handwritten · generated · simulate · tune · perf · baselines
+│  │  ├─ demo/                   story (19-step demo) · chaos · cli
+│  │  ├─ api/                    FastAPI: main (factory) · routes/ · service (state, locking, debounced save) · schemas · config
+│  │  └─ cli.py                  `python -m memorymesh <command>`
+│  └─ tests/                     50 tests (extractor, engine, dynamics, core, eval, output features, API)
+└─ frontend/                     Vite + React + TypeScript (typed API client, store, components)
+```
+
+Dependency rule, one direction only: `api → query → core ← nlp`, and `eval`/`demo` sit on top of `core + query`.
+Nothing in `core` knows about HTTP, the UI or the evaluation harness.
+
+## Run it
+
+```bash
+# backend  (Python)
+cd backend
+pip install -e ".[dev]"                  # or just: pip install fastapi uvicorn   (the core needs nothing)
+python -m memorymesh serve               # API + built UI on http://127.0.0.1:8765   (API docs: /docs)
+python -m memorymesh demo                # narrated CLI walk-through (19 steps)
+python -m memorymesh bench               # 18 hand-written conflict scenarios vs. naive memories
+python -m memorymesh generated 200       # 1,000 randomised scenarios from templates
+python -m memorymesh simulate            # held-out ground-truth simulation (noisy, changing world)
+python -m memorymesh perf                # throughput / latency at 1k–16k statements
+python -m memorymesh calibration         # is confidence honest? (add --fit to refit the probability map)
+python -m memorymesh tune                # parameter search (train seeds) -> report (test seeds)
+python -m unittest discover -s tests -t .
+ruff check . && ruff format --check .
+
+# frontend (Node 18+)
+cd frontend
+npm install
+npm run dev                              # http://localhost:5173, proxies /api to :8765
+npm run build                            # -> frontend/dist, served by the backend at /
+```
+
+Environment: `MEMORYMESH_DATA` (state dir, default `backend/data`), `MEMORYMESH_STATIC` (UI dir), `MEMORYMESH_HOST`, `MEMORYMESH_PORT`.
+
+## HTTP API
+
+| | |
+|---|---|
+| `GET /api/state` | full snapshot: memories, edges, decisions, sources, review queue, decision counts, demo cursor |
+| `POST /api/talk` | one box: a statement is remembered, a question is answered |
+| `POST /api/ingest` · `/api/preview` | remember · dry-run (what *would* happen; nothing committed) |
+| `POST /api/ask` | structured answer: `fact` / `profile` / `diff`, with `summary`, `confidence`, typed `caveats` |
+| `GET /api/explain?id=` | provenance and the numeric reasoning behind one memory, plus its counterfactual |
+| `POST /api/context` | token-budgeted, LLM-ready Markdown: what an agent may assert and what it must hedge |
+| `GET /api/counterfactual?id=` | the cheapest contradicting evidence that would flip a belief |
+| `GET /api/calibration` | reliability tables: raw confidence vs calibrated probability (held-out simulated worlds) |
+| `POST /api/review` · `/api/advance` · `/api/source` | resolve a review item · move the clock · register a source |
+| `POST /api/chaos` · `/api/demo/next` · `/api/demo/all` · `/api/reset` | colliding-statement generator · guided demo · reset |
+
+Request bodies are validated with pydantic (bad input → 422); errors are `{"error": "..."}`. OpenAPI at `/docs`.
+
+## What it does (mapped to the challenge)
+
+| Requirement | Implementation |
+|---|---|
+| Temporal validity | Bitemporal: validity interval (`valid_from/valid_to`, world time) + `recorded_at`. Old values are closed, never deleted. `ask(..., as_of=…)` time-travels. |
+| Source provenance | Every memory keeps its evidence (source, time, sentence). Sources have a **learned reliability** (Beta posterior): confirmed → up, caught wrong → down. |
+| Confidence | Noisy-OR over *independent* sources (same-source repeats add nothing), each piece of evidence discounted by `exp(-λ·age)` where **λ is learned per attribute** from the changes actually observed. |
+| Contradictions | `score = recency + explicit-change language + evidence gap`. ≥ 1.0 **REPLACE**, ≤ −0.6 **REJECT**, between → **DISPUTE** until evidence resolves it. Rejected claims are revived if a *fresh* claim corroborates them. |
+| Context | `in staging`… scopes a fact; different context ⇒ **COEXIST**; queries prefer the matching scope and say when they fall back. |
+| Dependencies | `"X because Y"` creates `DEPENDS_ON`. When Y stops holding, X is flagged, loses confidence and lands in a review queue (transitive). |
+| Memory graph | Entities → memories with `SUPERSEDES / REFINES / CONTRADICTS / DEPENDS_ON` edges. |
+| Context-aware retrieval | Entity + attribute resolution, context scoping, as-of/window queries, history, profile, diff, staleness and review warnings. |
+
+Decisions: `NEW · REINFORCE · REPLACE · MODIFY · COEXIST · REJECT · DISPUTE · RESOLVE · RETRACT · BACKFILL · FLAG · NOOP · UNPARSED`.
+Also handled: correction vs. change (“Actually…” ⇒ old value was *never true*), rollbacks, scheduled future changes, opinion
+flips, multi-valued attributes, hedging, pronouns, aliases, `from X to Y`, units (`32768 MB` ≡ `32 GB`), status synonyms (`online` ≡ `up`).
+
+The UI: dry-run preview with a score gauge while you type, one smart box, an animated graph with a time-travel slider,
+timeline scrubber, time-lapse, chaos injection, autoplay of the 19-step story, profile and diff cards.
+
+## Output features
+
+- **`probability` next to `confidence`.** `confidence` is an evidence-strength score. Measured on 767 held-out simulated answers
+  it ranks well (accuracy rises from 66.6% to 76.8% when you keep only answers ≥ 0.9) but is over-confident as a probability:
+  answers it called ~0.96 were right 72% of the time (ECE 0.256, Brier 0.257, *worse* than the 0.222 of always predicting
+  the base rate). Every answer and fact therefore also carries `probability`, from a monotone (isotonic) map fitted on
+  *training* worlds: held-out ECE 0.036, Brier 0.170. The map was fitted on simulated streams (location facts) only. Treat the
+  absolute numbers as indicative and refit on your own outcomes (`python -m memorymesh calibration --fit`).
+- **"What would flip this?"** (`counterfactual`). For a current belief, the minimum source trust at which one contradicting report
+  would open a dispute or replace it, for a plain report and for an explicit change report ("migrated to …"), and which
+  registered sources clear each bar. It scores a hypothetical claim with the engine's own `_score`, and a test checks the
+  thresholds against real ingest (just above the bar replaces, just below does not). Nothing is written to the mesh.
+- **LLM-ready context block** (`/api/context`). Markdown under a token budget, warnings first (DISPUTED / STALE / needs review),
+  then confident facts with calibrated probabilities, then recent history, with an explicit "do not assert disputed values" rule.
+
+## Engine design notes
+
+**Speed.** Slot / subject / dependents indexes replace full scans; dry-run preview clones only the touched slots (not the
+whole mesh); evidence is compacted (no confidence change); persistence is atomic and debounced.
+
+| statements in memory | ingest/s | `ask` ms | preview ms |
+|---|---|---|---|
+| 1,000   — before → after | 6,566 → 10,610 | 0.23 → 0.17 | 29.8 → 0.24 |
+| 4,000   — before → after | 3,907 → 11,170 | 0.39 → 0.17 | 121.6 → 0.24 |
+| 12,000  — before → after | 773 → **11,472** | 3.21 → **0.15** | 536.9 → **0.25** |
+
+These are single-machine numbers and noisy: re-running the same build varies by roughly ±40% on ingest/s. Treat them as
+order-of-magnitude. What does not vary is the shape: throughput stays flat as memory grows (it used to degrade ~14×).
+A test asserts preview ≡ real ingest (actions *and* scores).
+
+**Accuracy on noisy streams.** My hand-written benchmark said 100%, which hid a weakness. I built a ground-truth simulator
+(hidden true values that really change; sources with hidden reliabilities, stale reports, late delivery) with *disjoint*
+train/test seeds. First result: **MemoryMesh scored 36% vs. 60–64% for trivial baselines.** Diagnosis found two causes:
+1. *Entrenchment*: an old value with many confirmations rejected correct reports of a new value, because confidence
+   ignored how fast the world changes. Fix: discount each piece of evidence by age and **learn the change rate λ per
+   attribute** (`half-life = ln2/λ`) from observed changes, with the schema's half-life as a Bayesian prior.
+2. *A real bug*: a fresh `"moved to Dublin"` was scored with the timestamp/wording of an old *rejected* “Dublin” memory.
+   Fix: judge the claim by its own time and marker. Regression-tested.
+
+Held-out simulation, 24 worlds (seeds 100–123; the engine never sees truth or source reliabilities):
+
+| method | final state | as-of queries |
+|---|---|---|
+| **MemoryMesh** | 63.5% | **67.5%** |
+| majority vote of last 5 reports | 64.1% | 66.3% |
+| oracle-weighted vote (cheats: knows true reliabilities) | 65.1% | 61.3% |
+| latest report by time | 59.9% | 63.4% |
+| overwrite (last delivered) | 59.9% | 60.8% |
+
+Learned source trust vs. hidden reliability: Spearman ρ = 0.69. Ablation on the same worlds:
+
+| configuration | final | as-of |
+|---|---|---|
+| 1. fixed 2-year half-life (+ the bug fix) | 46.4% | 56.4% |
+| 2. + per-evidence age decay | 45.8% | 55.4% |
+| 3. + **learned volatility** | **64.1%** | **67.5%** |
+| 4. + re-examine rejected hypotheses (defaults) | 63.5% | 67.5% |
+
+**Read this honestly**
+- Step 4 is neutral on this benchmark; it is kept because it is principled, not because it measured better.
+- This world is inherently noisy: an *idealised* Bayesian forward filter given the **true** change rate and **true**
+  reliabilities only reached ~60% final, so ~64% is near the ceiling here. MemoryMesh **ties** the best simple
+  baseline on final state and is slightly ahead on as-of queries. Its advantage over a vote is everything else:
+  provenance, history, contexts, dependencies, explanations, and calibrated *“I don't know / conflict”* answers.
+- Negative results kept in the code: a log-likelihood-ratio evidence model (`Params.llr_support`) did **worse** and broke a
+  scenario, so it is off by default. Random search over 8 parameters (`memorymesh tune`) found only +1.7 pts on test
+  while dropping the scenario benchmark to 96%, so tuned values were **not** adopted.
+- Two scenario suites, both written by me. The 18 hand-written scenarios (47/47 decisions, 37/37 answers vs. 46% / 57% for
+  overwrite / append-latest) are a regression floor. `memorymesh generated` instantiates five of those shapes with random
+  entities, values, dates and gaps (1,000 scenarios, 100%) — it checks robustness to surface variation, not new reasoning.
+  The simulator is the only held-out evidence.
+- **A measured cliff:** a low-trust rumor (0.35) arriving ≤16 days after a trusted change is REJECTed every time; from ~17 days it
+  turns into a DISPUTE and from 20+ days always. Recency starts to outweigh the trust gap. That threshold is hand-set, not learned,
+  and the generated suite caps the gap at 16 days (`RUMOR_MAX_GAP`) — raise it to see the failures.
+
+## Known limits
+
+- The default extractor is rules, not an LLM: reliable on supported sentence shapes, reports `UNPARSED` instead of
+  guessing on free-form prose. `LLMExtractor` (Claude) is a drop-in but **untested** here (needs an API key).
+- Decision weights (`memorymesh/core/params.py`) are hand-set; tuning gains were within overfitting range.
+- Learned volatility needs observed changes; with few observations it stays close to the schema prior.
+- Event time defaults to observation time when a statement carries no date.
+- Refinement uses token prefix/subset (`Germany ⊂ Berlin, Germany`); `Berlin` vs `Berlin, Texas` would also look like one.
+- Retrieval is entity/attribute based (no embeddings): exact, but the question must name a known entity.
+- Single process, JSON-file persistence (atomic, debounced); not built for concurrent writers.
+
+```python
+from memorymesh import MemoryMesh, ask
+m = MemoryMesh(); m.sources.register("wiki", 0.65); m.sources.register("engineer", 0.8)
+m.ingest("Server A uses Python 3.10.", "wiki", "2024-01-10")
+m.ingest("Server A migrated to Python 3.12.", "engineer", "2024-06-01")
+print(ask(m, "What Python version does Server A use?")["summary"])
+print(m.preview("Server A uses Python 3.9.", "rumor", "2024-06-20")[0].action)   # dry run -> REJECT
+```

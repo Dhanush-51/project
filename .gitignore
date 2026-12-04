@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.ruff_cache/
+backend/data/
+node_modules/
+frontend/dist/
+*.egg-info/
