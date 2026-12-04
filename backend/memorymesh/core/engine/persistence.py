@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import uuid
 from typing import TYPE_CHECKING, Any, Dict
 
 from memorymesh.core.models import Decision, Memory, iso, parse_iso
@@ -58,10 +60,25 @@ class PersistenceMixin:
     def save(self, path: str) -> None:
         tmp = path + ".tmp"  # atomic: a crash mid-write never corrupts the store
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.to_dict(), f, separators=(",", ":"))
+            # "rev" is written FIRST so other processes can detect a new save by reading a few bytes (see peek_rev)
+            json.dump({"rev": uuid.uuid4().hex, **self.to_dict()}, f, separators=(",", ":"))
         os.replace(tmp, path)
 
     @classmethod
     def load(cls, path: str) -> MemoryMesh:
         with open(path, encoding="utf-8") as f:
             return cls.from_dict(json.load(f))
+
+
+_REV = re.compile(rb'^\s*\{\s*"rev"\s*:\s*"([0-9a-f]+)"')
+
+
+def peek_rev(path: str):
+    """Revision token of the saved state, read from the first bytes only. Unlike a file timestamp it cannot
+    collide when two processes save within the filesystem's timestamp granularity. None if absent."""
+    try:
+        with open(path, "rb") as f:
+            m = _REV.match(f.read(96))
+    except OSError:
+        return None
+    return m.group(1).decode() if m else None

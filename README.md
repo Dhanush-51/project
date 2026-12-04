@@ -54,21 +54,30 @@ Open **http://127.0.0.1:8765** in your browser.
 
 If a port is busy: `python -m memorymesh serve --port 9000`.
 
-## Use it as an AI agent's memory (MCP)
+## Use it as an AI agent's memory (MCP + Gemini)
 
-MemoryMesh ships an **MCP server**, so an AI (Claude Code, Claude Desktop, any MCP client) can use it directly as long-term memory.
-The split of work: **the AI understands language** and sends structured claims; **MemoryMesh does the belief revision** (replace,
-modify, coexist, reinforce, reject, dispute), keeps history and provenance, and tells the AI what it may and may not assert.
+MemoryMesh ships an **MCP server**, so any MCP-capable AI can use it directly as long-term memory (Gemini CLI, Cursor, or your own
+agent). The split of work: **the AI understands language** and sends structured claims; **MemoryMesh does the belief revision**
+(replace, modify, coexist, reinforce, reject, dispute), keeps history and provenance, and tells the AI what it may and may not assert.
 
-**Connect it (Claude Code):** install once (`pip install mcp`), then open this folder in Claude Code. The repo's `.mcp.json`
-registers the server automatically (approve it when prompted). Check with `/mcp`: you should see `memorymesh` with 13 tools.
+**You need a Gemini API key** for anything that calls a model (the live test, the optional extractor): create one at
+https://aistudio.google.com/apikey and set it in your shell. The key is read from the environment only; nothing in this repo stores it.
+```powershell
+$env:GEMINI_API_KEY = "your-key"        # PowerShell      (bash: export GEMINI_API_KEY=your-key)
+$env:GEMINI_MODEL = "gemini-2.5-flash"  # optional; this is the default
+pip install mcp google-genai            # or: pip install -e "backend[agent]"
+```
+The memory engine, the web app and `agent-demo` need **no key**.
 
-**Claude Desktop:** add to `claude_desktop_config.json` (use your real path):
+**Connect it to Gemini CLI:** the repo's `.gemini/settings.json` registers the server when you start Gemini CLI from the repo root.
+Or add the same block to your own `~/.gemini/settings.json` (use your real path):
 ```json
 { "mcpServers": { "memorymesh": {
     "command": "python", "args": ["-m", "memorymesh", "mcp"],
     "env": { "PYTHONPATH": "C:/path/to/project/backend" } } } }
 ```
+*(I could not run Gemini CLI here, so this config follows its documented format but is untested. The server itself is verified over
+a real MCP stdio connection.)*
 
 **What the AI gets** (the server also sends the usage protocol to the model as instructions, and as a `memory_protocol` prompt):
 
@@ -82,31 +91,32 @@ registers the server automatically (approve it when prompted). Check with `/mcp`
 | `explain_memory`, `review_queue`, `resolve_review` | why is this believed, what needs a human, settle it |
 | `list_attributes`, `list_sources`, `set_source_trust` | shared vocabulary and source reliability |
 
-**See it without an LLM:** `python -m memorymesh agent-demo` spawns the server and plays the tool calls an agent would make over a real
+**See it without a model:** `python -m memorymesh agent-demo` spawns the server and plays the tool calls an agent would make over a real
 MCP connection (conflicts, a rumor, a dispute, a scoped fact, a correction, then the briefing, time travel and provenance).
 Add `--ui` to write into the web app's data dir, then `python -m memorymesh serve` to watch that memory in the browser. The web app and
-the MCP server share one state file and pick up each other's writes.
+the MCP server share one state file and pick up each other's writes (detected by a revision token written at the start of every save).
 
-**Live-model test:** `python -m memorymesh live-test` drives a REAL model (the Claude Code CLI, using your existing login; no API key
-is handled by this repo) through 9 fresh sessions that share nothing but the memory file: 6 messages to remember (a wiki fact, a migration,
-a Slack rumor, a two-source disagreement, a wrong location and its correction) and 3 questions. It then checks the memory state, which tools
-and markers the model chose, and what it told the user. Cost is roughly $0.15-0.20 per run of your Claude usage.
+**Live-model test (Gemini):** `python -m memorymesh live-test` runs 9 fresh Gemini conversations, each against a fresh MCP server
+process, sharing nothing but the memory file: 6 messages to remember (a wiki fact, a migration, a Slack rumor, a two-source
+disagreement, a wrong location and its correction) and 3 questions. It then checks the memory state, which tools and markers the model
+chose, and what it told the user (`--only N` runs one session, `--model` picks the model). One run makes about 25-40 API calls.
 
-| run | result | what it showed |
-|---|---|---|
-| 1 | 14/14 (with a lenient check) | the model used the tools correctly (`marker='change'`, `marker='correction'`, honest sources, read-before-answer), but asked "was Cork ever correct?" it answered *"I can't tell"*: corrected-as-never-true values were stored but not exposed to the model. It also quoted two different numbers (raw and calibrated) and over-hedged. |
-| after fixing both | 14/14, 14/14 (check tightened to require a definite answer) | the model now says *"Cork was never correct… marked as never true"*; agents get one confidence number plus a label |
+**Status of the Gemini path, plainly:** the loop, the schema conversion, retries and the extractor are covered by 8 offline tests that use a
+scripted stand-in for the model (the MCP server, tools and memory are real). **I have not run it against the real Gemini API**: that needs
+your key, so the live test has not been run on Gemini yet. An earlier version of this test ran against a different model and found two
+real problems that are now fixed for every model: (1) "was Cork ever correct?" got *"I can't tell"* because values a correction showed
+were never true were stored but not exposed to the agent; (2) the agent was shown two different numbers (raw confidence and a calibrated
+probability) and over-hedged. It also showed that the tool descriptions steer the model well (it chose `marker='change'` for migrations
+and `marker='correction'` for corrections, and named honest sources). Gemini-specific fix made in advance: Gemini's schema converter
+drops the description of any nullable parameter, so no tool parameter is nullable (a test enforces it).
 
-Read this as two samples of a non-deterministic model on one scenario, not a benchmark. The checks on the model's prose are keyword based.
-The fix and the test were written by the same person, so the second and third runs are a regression check for that gap, not independent evidence.
+**Optional Gemini extractor:** `GeminiExtractor` (`memorymesh.nlp`) is a drop-in for the rule extractor on free-form text, using Gemini's
+structured output: `MemoryMesh(extractor=GeminiExtractor())`. Failures become `UNPARSED` instead of crashing ingest.
 
-**Try it with Claude:** tell it "Server A uses Python 3.10 (from the wiki)", later "Server A migrated to Python 3.12 last month", then
-ask "what Python does Server A run, and what did it run in March?". It should call `remember_claims` and `recall_fact`.
-
-*Honest limits:* the live test used one model family and one scenario, so how well other LLMs extract claims and follow the protocol is
-untested. The calibrated `probability` is exposed by the web API and UI only; agents get the raw `confidence` plus a label, because the
-calibration map was fitted on a harsh simulation and made a fact from a trusted source read as "34% likely correct". Two processes writing at the same moment can overwrite each other
-(last write wins); this is built for one user and one agent.
+*Honest limits:* how well Gemini extracts claims and follows the protocol is unmeasured until you run the live test. The calibrated
+`probability` is exposed by the web API and UI only; agents get the raw `confidence` plus a label, because the calibration map was fitted
+on a harsh simulation and made a fact from a trusted source read as "34% likely correct". Two processes writing at the same moment can
+overwrite each other (last write wins); this is built for one user and one agent.
 
 ## Architecture
 
@@ -124,11 +134,11 @@ pro/
 │  │  ├─ nlp/extractor.py        rules → structured claims (optional LLM extractor, untested)
 │  │  ├─ query/                  ask · lookup · compose · profile · diff · explain · intent · context · counterfactual
 │  │  ├─ eval/                   benchmark · handwritten · generated · simulate · tune · perf · baselines
-│  │  ├─ agent/                  MCP server for AI agents: tools · server · demo
+│  │  ├─ agent/                  MCP server for AI agents: tools · server · gemini (agent loop) · live_test · demo
 │  │  ├─ demo/                   story (19-step demo) · chaos · cli
 │  │  ├─ api/                    FastAPI: main (factory) · routes/ · service (state, locking, debounced save) · schemas · config
 │  │  └─ cli.py                  `python -m memorymesh <command>`
-│  └─ tests/                     59 tests (extractor, engine, dynamics, core, eval, output features, API, agent/MCP)
+│  └─ tests/                     69 tests (extractor, engine, dynamics, core, eval, output features, API, agent/MCP, Gemini)
 └─ frontend/                     Vite + React + TypeScript (typed API client, store, components)
 ```
 
@@ -145,7 +155,7 @@ python -m memorymesh serve               # API + built UI on http://127.0.0.1:87
 python -m memorymesh demo                # narrated CLI walk-through (19 steps)
 python -m memorymesh mcp                 # MCP server (stdio) for AI agents
 python -m memorymesh agent-demo          # a scripted agent using it over MCP (add --ui to see it in the web app)
-python -m memorymesh live-test           # a REAL model using it over MCP (needs the Claude Code CLI; uses your Claude usage)
+python -m memorymesh live-test           # a REAL Gemini model using it over MCP (needs GEMINI_API_KEY)
 python -m memorymesh bench               # 18 hand-written conflict scenarios vs. naive memories
 python -m memorymesh generated 200       # 1,000 randomised scenarios from templates
 python -m memorymesh simulate            # held-out ground-truth simulation (noisy, changing world)
@@ -279,7 +289,7 @@ Learned source trust vs. hidden reliability: Spearman ρ = 0.69. Ablation on the
 ## Known limits
 
 - The default extractor is rules, not an LLM: reliable on supported sentence shapes, reports `UNPARSED` instead of
-  guessing on free-form prose. `LLMExtractor` (Claude) is a drop-in but **untested** here (needs an API key).
+  guessing on free-form prose. `GeminiExtractor` is a drop-in but **untested against the real API** here (needs `GEMINI_API_KEY`).
 - Decision weights (`memorymesh/core/params.py`) are hand-set; tuning gains were within overfitting range.
 - Learned volatility needs observed changes; with few observations it stays close to the schema prior.
 - Event time defaults to observation time when a statement carries no date.

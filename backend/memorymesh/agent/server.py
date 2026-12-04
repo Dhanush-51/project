@@ -1,6 +1,6 @@
 """MemoryMesh as an MCP server: long-term, conflict-aware memory that any MCP-capable AI agent can use.
 
-    python -m memorymesh mcp            (stdio; this is what Claude Desktop / Claude Code launch)
+    python -m memorymesh mcp            (stdio; any MCP client can launch it: Gemini CLI, Cursor, your own agent)
 
 The AI does the language understanding (it extracts structured claims); MemoryMesh does the belief revision:
 replace / modify / coexist / reinforce / reject / dispute, with temporal validity, provenance and confidence.
@@ -57,74 +57,72 @@ def build_server(service: Optional[MeshService] = None) -> FastMCP:
         source: Annotated[
             str, Field(description="Who/what this information came from, e.g. 'user', 'wiki', 'monitoring'.")
         ],
-        observed_at: Annotated[
-            Optional[str], Field(description="ISO timestamp you learned it. Omit = now/latest.")
-        ] = None,
+        observed_at: Annotated[str, Field(description="ISO timestamp you learned it. Empty = now/latest.")] = "",
         context: Annotated[
-            Optional[List[str]], Field(description="Scope tags applied to every claim, e.g. ['staging'].")
-        ] = None,
+            List[str], Field(description="Scope tags applied to every claim, e.g. ['staging']. Empty for none.")
+        ] = [],  # noqa: B006  (pydantic copies defaults; kept non-nullable so schema descriptions survive)
         quote: Annotated[str, Field(description="The original sentence, kept as provenance.")] = "",
     ) -> dict:
         """Store facts with belief revision. Decides replace/modify/coexist/reinforce/reject/dispute per claim,
         keeps old values as history, and returns what it decided and why."""
-        return tools.remember_claims(claims, source, observed_at, context, quote)
+        return tools.remember_claims(claims, source, observed_at or None, context or None, quote)
 
     @mcp.tool()
     def remember_text(
         text: Annotated[str, Field(description="One plain statement, e.g. 'Server A uses Python 3.10.'")],
-        source: str,
-        observed_at: Optional[str] = None,
-        context: Optional[List[str]] = None,
+        source: Annotated[str, Field(description="Who/what this came from, e.g. 'wiki'.")],
+        observed_at: Annotated[str, Field(description="ISO timestamp you learned it. Empty = now.")] = "",
+        context: Annotated[List[str], Field(description="Scope tags, e.g. ['staging']. Empty for none.")] = [],  # noqa: B006
     ) -> dict:
         """Fallback: store a plain English statement using the built-in rule parser. Prefer remember_claims
         (you understand language far better than the rule parser)."""
-        return tools.remember_text(text, source, observed_at, context)
+        return tools.remember_text(text, source, observed_at or None, context or None)
 
     @mcp.tool()
     def recall_fact(
         entity: Annotated[str, Field(description="e.g. 'Server A'")],
         attribute: Annotated[str, Field(description="e.g. 'python_version' (see list_attributes)")],
-        as_of: Annotated[Optional[str], Field(description="ISO date to time-travel to; omit for now.")] = None,
-        context: Annotated[Optional[List[str]], Field(description="e.g. ['staging']")] = None,
+        as_of: Annotated[str, Field(description="ISO date to time-travel to. Empty for now.")] = "",
+        context: Annotated[List[str], Field(description="e.g. ['staging']. Empty for the unscoped value.")] = [],  # noqa: B006
     ) -> dict:
         """Exact lookup of one attribute: the current value(s) with confidence and sources, plus full history,
         rejected claims and values that a correction showed were never true. Includes `guidance` on what you may safely assert."""
-        return tools.recall_fact(entity, attribute, as_of, context)
+        return tools.recall_fact(entity, attribute, as_of or None, context or None)
 
     @mcp.tool()
     def recall(
         question: Annotated[str, Field(description="Natural language, e.g. 'Where is Server A hosted?'")],
-        as_of: Optional[str] = None,
-        context: Optional[List[str]] = None,
+        as_of: Annotated[str, Field(description="ISO date to time-travel to. Empty for now.")] = "",
+        context: Annotated[List[str], Field(description="e.g. ['staging']. Empty for none.")] = [],  # noqa: B006
     ) -> dict:
         """Natural-language lookup; also answers 'tell me about X' and 'what changed for X since DATE'."""
-        return tools.recall(question, as_of, context)
+        return tools.recall(question, as_of or None, context or None)
 
     @mcp.tool()
-    def profile(entity: str, as_of: Optional[str] = None) -> dict:
+    def profile(entity: str, as_of: Annotated[str, Field(description="ISO date. Empty for now.")] = "") -> dict:
         """Everything currently believed about an entity, with health flags (disputed / stale / needs review)."""
-        return tools.profile(entity, as_of)
+        return tools.profile(entity, as_of or None)
 
     @mcp.tool()
     def what_changed(
         since: Annotated[str, Field(description="ISO date")],
-        entity: Annotated[Optional[str], Field(description="Omit for all entities")] = None,
-        until: Optional[str] = None,
+        entity: Annotated[str, Field(description="Empty for all entities")] = "",
+        until: Annotated[str, Field(description="ISO date. Empty for now.")] = "",
     ) -> dict:
         """Typed change feed (changed / new / ended) with when and who said so."""
-        return tools.what_changed(since, entity, until)
+        return tools.what_changed(since, entity or None, until or None)
 
     @mcp.tool()
     def agent_context(
         question: Annotated[
-            Optional[str], Field(description="The user's question, to focus on the right entity")
-        ] = None,
-        entity: Optional[str] = None,
+            str, Field(description="The user's question, to focus on the right entity. May be empty.")
+        ] = "",
+        entity: Annotated[str, Field(description="Entity name to focus on. May be empty.")] = "",
         max_tokens: Annotated[int, Field(ge=60, le=4000)] = 400,
     ) -> dict:
         """The best first call: a compact, token-budgeted briefing of what you may assert and what you must hedge,
         with disputes and stale facts listed first."""
-        return tools.agent_context(question, entity, max_tokens)
+        return tools.agent_context(question or None, entity or None, max_tokens)
 
     @mcp.tool()
     def explain_memory(memory_id: str) -> dict:

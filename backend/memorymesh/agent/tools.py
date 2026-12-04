@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from memorymesh.api.service import MeshService
 from memorymesh.core.models import ACTIVE, DISPUTED, Claim, canon, iso, parse_iso
@@ -52,21 +52,41 @@ class ClaimIn(BaseModel):
     tense: Literal["present", "past", "future"] = Field(
         "present", description="'past' for history ('previously used 3.8'); 'future' for planned changes."
     )
-    valid_from: Optional[str] = Field(
-        None, description="ISO date when it became true IN THE WORLD (not when you heard it). Omit if unknown."
+    # No field below is nullable: some LLM schema converters (Gemini's) drop the description of nullable fields,
+    # and the descriptions here are the usage guidance. "" / "none" / [] mean "not given"; null is coerced.
+    valid_from: str = Field(
+        "", description="ISO date when it became true IN THE WORLD (not when you heard it). Empty if unknown."
     )
-    valid_to: Optional[str] = Field(None, description="ISO date it stopped being true, for historical statements.")
-    marker: Optional[Literal["change", "correction", "now"]] = Field(
-        None,
+    valid_to: str = Field("", description="ISO date it stopped being true, for historical statements. Empty if none.")
+    marker: Literal["none", "change", "correction", "now"] = Field(
+        "none",
         description="'change' = the world changed (migrated, moved, upgraded, replaced): the old value becomes "
         "history. 'correction' = the earlier value was WRONG ('actually…', 'I mis-stated'): it is invalidated. "
-        "'now' = 'currently…'. Omit for a plain statement.",
+        "'now' = 'currently…'. 'none' for a plain statement.",
     )
     context: List[str] = Field(
         default_factory=list, description="Scope tags such as ['staging'] or ['production']: different scopes coexist."
     )
     certainty: float = Field(1.0, ge=0.0, le=1.0, description="Lower it for hedged statements ('probably', 'I think').")
-    because: Optional[Because] = Field(None, description="A fact this one depends on. If it changes, this is flagged.")
+    because: List[Because] = Field(
+        default_factory=list,
+        description="At most one fact this one depends on. If that fact changes, this one is flagged for review.",
+    )
+
+    @field_validator("valid_from", "valid_to", mode="before")
+    @classmethod
+    def _none_to_empty(cls, v):
+        return "" if v is None else v
+
+    @field_validator("marker", mode="before")
+    @classmethod
+    def _none_marker(cls, v):
+        return "none" if v in (None, "") else v
+
+    @field_validator("because", "context", mode="before")
+    @classmethod
+    def _listify(cls, v):
+        return [] if v is None else [v] if isinstance(v, (dict, Because)) else v
 
 
 def _claim(c: ClaimIn, quote: str, at: datetime) -> Claim:
@@ -74,10 +94,9 @@ def _claim(c: ClaimIn, quote: str, at: datetime) -> Claim:
     sentence = quote or f"{c.subject} {pretty_attr(attr)} {'not ' if c.negated else ''}{c.value}"
     premise = None
     if c.because:
-        premise = Claim(
-            c.because.subject, canon(c.because.attribute).replace(" ", "_"), c.because.value, sentence=sentence
-        )
-    vfrom, vto = parse_iso(c.valid_from), parse_iso(c.valid_to)
+        b = c.because[0]
+        premise = Claim(b.subject, canon(b.attribute).replace(" ", "_"), b.value, sentence=sentence)
+    vfrom, vto = parse_iso(c.valid_from or None), parse_iso(c.valid_to or None)
     implicit_end = False
     # same defaults as the text extractor: an undated claim is anchored to when it was observed
     if c.tense == "present" and vfrom is None:
@@ -96,7 +115,7 @@ def _claim(c: ClaimIn, quote: str, at: datetime) -> Claim:
         valid_to=vto,
         explicit_from=bool(c.valid_from),
         implicit_end=implicit_end,
-        marker=c.marker,
+        marker=None if c.marker == "none" else c.marker,
         context=list(c.context),
         certainty=c.certainty,
         premise=premise,

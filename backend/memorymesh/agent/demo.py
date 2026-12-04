@@ -10,17 +10,11 @@ prompt. The script stands in for the LLM (no API key needed); the protocol and t
 from __future__ import annotations
 
 import asyncio
-import json
-import os
 import sys
 import tempfile
-from pathlib import Path
 from typing import Any, Dict
 
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
-
-BACKEND = Path(__file__).resolve().parents[2]
+from memorymesh.agent.mcp_client import call, connect
 
 C = {
     "b": "\033[1m",
@@ -46,20 +40,6 @@ COLOR = {
 
 def paint(code: str, text: str) -> str:
     return f"{C[code]}{text}{C['0']}" if sys.stdout.isatty() else text
-
-
-def unwrap(result) -> Dict[str, Any]:
-    sc = getattr(result, "structuredContent", None)
-    if sc:
-        return sc["result"] if set(sc) == {"result"} and isinstance(sc["result"], dict) else sc
-    return json.loads(result.content[0].text)
-
-
-async def call(session: ClientSession, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
-    res = await session.call_tool(name, args)
-    if res.isError:
-        raise RuntimeError(f"{name}: {res.content[0].text}")
-    return unwrap(res)
 
 
 def claim(subject, attribute, value, **kw) -> Dict[str, Any]:
@@ -171,14 +151,9 @@ async def run(use_ui: bool) -> None:
                 "Delete it, or point MEMORYMESH_DATA at an empty folder (for both this demo and `serve`)."
             )
     data = None if use_ui else tempfile.mkdtemp(prefix="memorymesh-agent-")
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
-    if data:
-        env["MEMORYMESH_DATA"] = data
-    params = StdioServerParameters(command=sys.executable, args=["-m", "memorymesh", "mcp"], env=env, cwd=str(BACKEND))
-    async with stdio_client(params) as (r, w), ClientSession(r, w) as session:
-        init = await session.initialize()
+    async with connect(data) as session:
         tools = (await session.list_tools()).tools
-        print(paint("b", f"Connected to MCP server '{init.serverInfo.name}' — {len(tools)} tools:"))
+        print(paint("b", f"Connected to MCP server '{session.server_name}' — {len(tools)} tools:"))
         print(paint("d", "  " + ", ".join(t.name for t in tools)))
         print(paint("d", f"  state: {data or 'default data dir (visible in the web UI)'}\n"))
 

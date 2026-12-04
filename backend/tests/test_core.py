@@ -91,3 +91,26 @@ class CoreTests(unittest.TestCase):
         d = ask(m, "What changed for Server A since 2024-03-01?")
         self.assertEqual(d["kind"], "diff")
         self.assertEqual([(c["kind"], c["from"], c["to"]) for c in d["changes"]], [("changed", "3.10", "3.12")])
+
+
+class RevisionTokenTests(unittest.TestCase):
+    def test_every_save_gets_a_new_revision_even_within_one_timestamp_tick(self):
+        from memorymesh.core.engine.persistence import peek_rev
+
+        path = os.path.join(tempfile.mkdtemp(), "m.json")
+        m = mesh()
+        revs = []
+        for _ in range(5):  # back-to-back saves: file mtimes can be identical, revisions cannot
+            m.save(path)
+            revs.append(peek_rev(path))
+        self.assertEqual(len(set(revs)), 5)
+        self.assertIsNotNone(MemoryMesh.load(path))  # the extra key does not break loading
+
+    def test_legacy_or_missing_files_have_no_revision(self):
+        from memorymesh.core.engine.persistence import peek_rev
+
+        path = os.path.join(tempfile.mkdtemp(), "old.json")
+        self.assertIsNone(peek_rev(path))
+        with open(path, "w", encoding="utf-8") as f:
+            f.write('{"memories":[]}')
+        self.assertIsNone(peek_rev(path))

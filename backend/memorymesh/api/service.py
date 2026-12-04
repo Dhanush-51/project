@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from memorymesh.api.config import Settings
 from memorymesh.core.engine import MemoryMesh
+from memorymesh.core.engine.persistence import peek_rev
 from memorymesh.demo.chaos import generate
 from memorymesh.demo.story import DEMO, SOURCES
 from memorymesh.query import ask, build_context, counterfactual, explain
@@ -21,11 +22,11 @@ class MeshService:
         self._dirty = False
         self._timer: Optional[threading.Timer] = None
         self.demo_idx = 0
-        self._mtime = 0
+        self._rev = None
         settings.data_dir.mkdir(parents=True, exist_ok=True)
         path = settings.state_file
         self.mesh = MemoryMesh.load(str(path)) if path.exists() else self._fresh()
-        self._mtime = self._file_mtime()
+        self._rev = peek_rev(str(self.settings.state_file))
 
     # ----------------------------------------------------------------- lifecycle
     @contextmanager
@@ -33,19 +34,13 @@ class MeshService:
         with self._synced():
             yield self.mesh
 
-    def _file_mtime(self) -> int:
-        try:
-            return self.settings.state_file.stat().st_mtime_ns
-        except OSError:
-            return 0
-
     def _sync(self) -> None:
         """Pick up changes another process (e.g. an AI agent's MCP server) saved to the shared state file.
         Skipped while we hold unsaved changes of our own; in that rare conflict our next save wins."""
-        mtime = self._file_mtime()
-        if mtime and mtime != self._mtime and not self._dirty:
+        rev = peek_rev(str(self.settings.state_file))
+        if rev and rev != self._rev and not self._dirty:
             self.mesh = MemoryMesh.load(str(self.settings.state_file))
-            self._mtime = mtime
+            self._rev = rev
 
     @contextmanager
     def _synced(self):
@@ -77,7 +72,7 @@ class MeshService:
             if self._dirty:
                 self._dirty = False
                 self.mesh.save(str(self.settings.state_file))
-                self._mtime = self._file_mtime()
+                self._rev = peek_rev(str(self.settings.state_file))
 
     def reset(self) -> None:
         with self._lock:

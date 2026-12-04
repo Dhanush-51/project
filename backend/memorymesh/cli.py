@@ -5,7 +5,7 @@ bench               hand-written scenarios    simulate    held-out ground-truth 
 generated [N]       randomised scenarios      perf        throughput / latency
 tune [N] [--save]   parameter search
 mcp                 MCP server: AI memory      agent-demo  an agent using it over MCP
-live-test           a REAL model uses it over MCP (needs the Claude Code CLI)
+live-test           a REAL Gemini model uses it over MCP (needs GEMINI_API_KEY)
 """
 
 from __future__ import annotations

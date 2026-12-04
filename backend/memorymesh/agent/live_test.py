@@ -1,32 +1,28 @@
-"""Live-model test: a REAL LLM uses MemoryMesh through MCP, in separate sessions that only share the memory file.
+"""Live-model test: a REAL Gemini model uses MemoryMesh through MCP, in separate sessions that share only the memory file.
 
+    export GEMINI_API_KEY=...      (get one at https://aistudio.google.com/apikey)
     python -m memorymesh live-test [--only N] [--model NAME] [--keep]
 
-It drives the Claude Code CLI headlessly (your existing login; no API key handled here) with only the MemoryMesh MCP
-server attached, one fresh session per message, so anything the model "knows" in later sessions came from memory.
-Checks are objective where possible (the memory state afterwards, which tools and markers the model chose) and keyword
-based for the model's prose. One run is one sample: LLM behaviour is not deterministic.
+Each message is a fresh Gemini conversation against a fresh MCP server process, so anything the model "knows" in later
+sessions came from memory. Checks are objective where possible (the memory state afterwards, which tools and markers the
+model chose) and keyword based for the model's prose. One run is one sample: LLM behaviour is not deterministic.
 """
 
 from __future__ import annotations
 
-import glob
+import asyncio
 import json
-import os
 import shutil
-import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
+from memorymesh.agent.mcp_client import connect
 from memorymesh.agent.tools import AgentTools
 from memorymesh.api.config import Settings
 from memorymesh.api.service import MeshService
-
-BACKEND = Path(__file__).resolve().parents[2]
-PREFIX = "mcp__memorymesh__"
 
 # (label, prompt, kind). Sources are named in the message, as a user tagging where information came from.
 SESSIONS = [
@@ -63,67 +59,6 @@ SESSIONS = [
     ("ask: memory", "How much memory does Server A have?", "read"),
     ("ask: hosting", "Where is Server A hosted? Was Cork ever correct?", "read"),
 ]
-
-
-def find_claude() -> Optional[str]:
-    if os.environ.get("CLAUDE_BIN"):
-        return os.environ["CLAUDE_BIN"]
-    found = shutil.which("claude")
-    if found:
-        return found
-    home = Path.home()
-    cands = sorted(
-        glob.glob(
-            str(home / ".vscode" / "extensions" / "anthropic.claude-code-*" / "resources" / "native-binary" / "claude*")
-        ),
-        key=lambda p: (
-            [int(x) if x.isdigit() else 0 for x in Path(p).parent.parent.parent.name.split("-")[2].split(".")]
-            if len(Path(p).parent.parent.parent.name.split("-")) > 2
-            else [0]
-        ),
-    )
-    return cands[-1] if cands else None
-
-
-def run_session(claude: str, prompt: str, mcp_config: Path, model: Optional[str], cwd: Path) -> Dict[str, Any]:
-    cmd = [
-        claude,
-        "-p",
-        prompt,
-        "--mcp-config",
-        str(mcp_config),
-        "--strict-mcp-config",
-        "--allowedTools",
-        "mcp__memorymesh",
-        "--tools",
-        "",
-        "--no-session-persistence",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-    ]
-    if model:
-        cmd += ["--model", model]
-    t0 = time.time()
-    proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", timeout=240)
-    out: Dict[str, Any] = {"tools": [], "text": "", "error": None, "seconds": round(time.time() - t0, 1), "cost": None}
-    for line in proc.stdout.splitlines():
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
-        if e.get("type") == "assistant":
-            for b in e["message"]["content"]:
-                if b.get("type") == "tool_use":
-                    out["tools"].append({"name": b["name"].replace(PREFIX, ""), "input": b["input"]})
-        elif e.get("type") == "result":
-            out["text"] = str(e.get("result") or "")
-            out["cost"] = e.get("total_cost_usd")
-            if e.get("is_error"):
-                out["error"] = out["text"]
-    if not out["text"] and not out["error"]:
-        out["error"] = (proc.stderr or proc.stdout or "no output")[-400:]
-    return out
 
 
 def used(session: Dict[str, Any], name: str) -> List[Dict[str, Any]]:
@@ -230,37 +165,36 @@ def evaluate(results: List[Dict[str, Any]], tools: AgentTools) -> List[tuple]:
     return checks
 
 
+async def run_session(prompt: str, data: Path, model: str | None) -> Dict[str, Any]:
+    from memorymesh.agent.gemini import GeminiAgent
+
+    t0 = time.time()
+    async with connect(str(data)) as session:
+        agent = GeminiAgent(session, instructions=session.server_instructions or "", model=model)
+        out = await agent.run(prompt)
+    out["seconds"] = round(time.time() - t0, 1)
+    return out
+
+
 def main() -> None:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except Exception:
         pass
+    from memorymesh.agent.gemini import api_key, default_model
+
     argv = sys.argv[1:]
     only = int(argv[argv.index("--only") + 1]) if "--only" in argv else None
     model = argv[argv.index("--model") + 1] if "--model" in argv else None
-    claude = find_claude()
-    if not claude:
-        sys.exit("Claude Code CLI not found. Install it, or set CLAUDE_BIN to its path.")
+    if not api_key():
+        sys.exit(
+            "No Gemini API key found. Get one at https://aistudio.google.com/apikey, then set it in your shell:\n"
+            "  PowerShell:  $env:GEMINI_API_KEY = 'your-key'\n"
+            "  bash:        export GEMINI_API_KEY='your-key'"
+        )
     work = Path(tempfile.mkdtemp(prefix="memorymesh-live-"))
     data = work / "data"
-    cfg = work / "mcp.json"
-    cfg.write_text(
-        json.dumps(
-            {
-                "mcpServers": {
-                    "memorymesh": {
-                        "command": sys.executable,
-                        "args": ["-m", "memorymesh", "mcp"],
-                        "env": {"PYTHONPATH": str(BACKEND), "MEMORYMESH_DATA": str(data), "PYTHONIOENCODING": "utf-8"},
-                    }
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-    sandbox = work / "cwd"
-    sandbox.mkdir()
-    print(f"Claude CLI: {claude}\nmodel: {model or 'default'}   memory file: {data}\n")
+    print(f"model: {model or default_model()}   memory file: {data}\n")
 
     # source reliabilities are organisational config, set up front like a real deployment would
     boot = AgentTools(MeshService(Settings(data_dir=data, static_dir=work / "x", save_debounce_s=0.0)))
@@ -269,20 +203,18 @@ def main() -> None:
 
     results: List[Dict[str, Any]] = []
     plan = [s for i, s in enumerate(SESSIONS, 1) if only is None or i == only]
-    total_cost = 0.0
     for i, (label, prompt, kind) in enumerate(plan, 1):
         print(f"[{i}/{len(plan)}] {label}")
         print(f"    user: {prompt}")
-        s = run_session(claude, prompt, cfg, model, sandbox)
+        s = asyncio.run(run_session(prompt, data, model))
         results.append({"label": label, "kind": kind, "session": s})
-        total_cost += s["cost"] or 0
         for t in s["tools"]:
             args = json.dumps(t["input"], ensure_ascii=False)
             print(f"    tool: {t['name']}({args[:220]}{'…' if len(args) > 220 else ''})")
         if s["error"]:
             print(f"    ERROR: {s['error'][:300]}")
         print(f"    model: {s['text'][:400].strip()}".replace("\n", "\n           "))
-        print(f"    ({s['seconds']}s)\n")
+        print(f"    ({s['seconds']}s, {s['turns']} turns)\n")
 
     if only is not None:
         print("single-session run: skipping the full evaluation")
@@ -295,7 +227,7 @@ def main() -> None:
         passed += ok
         print(f"{'PASS' if ok else 'FAIL'}  {name}\n        {ev}")
     print("=" * 78)
-    print(f"{passed}/{len(checks)} checks passed   (sessions: {len(plan)}, cost ≈ ${total_cost:.2f})")
+    print(f"{passed}/{len(checks)} checks passed   (sessions: {len(plan)}, model: {model or default_model()})")
     if "--keep" not in argv:
         shutil.rmtree(work, ignore_errors=True)
     else:
