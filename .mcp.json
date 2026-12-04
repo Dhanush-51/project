@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "memorymesh": {
+      "command": "python",
+      "args": ["-m", "memorymesh", "mcp"],
+      "env": { "PYTHONPATH": "backend", "PYTHONIOENCODING": "utf-8" }
+    }
+  }
+}

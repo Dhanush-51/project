@@ -4,6 +4,8 @@ serve [--port N]    API + web UI              demo        narrated CLI walk-thro
 bench               hand-written scenarios    simulate    held-out ground-truth simulation
 generated [N]       randomised scenarios      perf        throughput / latency
 tune [N] [--save]   parameter search
+mcp                 MCP server: AI memory      agent-demo  an agent using it over MCP
+live-test           a REAL model uses it over MCP (needs the Claude Code CLI)
 """
 
 from __future__ import annotations
@@ -18,6 +20,8 @@ COMMANDS = {
     "generated": "memorymesh.eval.generated",
     "perf": "memorymesh.eval.perf",
     "calibration": "memorymesh.eval.calibration",
+    "agent-demo": "memorymesh.agent.demo",
+    "live-test": "memorymesh.agent.live_test",
     "tune": "memorymesh.eval.tune",
 }
 
@@ -38,6 +42,10 @@ def main(argv=None):
     cmd = argv[0] if argv else "help"
     if cmd == "serve":
         return serve(argv[1:])
+    if cmd == "mcp":  # stdio MCP server: stdout belongs to the protocol, so print nothing else
+        from memorymesh.agent.server import main as mcp_main
+
+        return mcp_main()
     if cmd in COMMANDS:
         sys.argv = [COMMANDS[cmd]] + argv[1:]
         runpy.run_module(COMMANDS[cmd], run_name="__main__")

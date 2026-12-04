@@ -54,6 +54,60 @@ Open **http://127.0.0.1:8765** in your browser.
 
 If a port is busy: `python -m memorymesh serve --port 9000`.
 
+## Use it as an AI agent's memory (MCP)
+
+MemoryMesh ships an **MCP server**, so an AI (Claude Code, Claude Desktop, any MCP client) can use it directly as long-term memory.
+The split of work: **the AI understands language** and sends structured claims; **MemoryMesh does the belief revision** (replace,
+modify, coexist, reinforce, reject, dispute), keeps history and provenance, and tells the AI what it may and may not assert.
+
+**Connect it (Claude Code):** install once (`pip install mcp`), then open this folder in Claude Code. The repo's `.mcp.json`
+registers the server automatically (approve it when prompted). Check with `/mcp`: you should see `memorymesh` with 13 tools.
+
+**Claude Desktop:** add to `claude_desktop_config.json` (use your real path):
+```json
+{ "mcpServers": { "memorymesh": {
+    "command": "python", "args": ["-m", "memorymesh", "mcp"],
+    "env": { "PYTHONPATH": "C:/path/to/project/backend" } } } }
+```
+
+**What the AI gets** (the server also sends the usage protocol to the model as instructions, and as a `memory_protocol` prompt):
+
+| Tool | Use |
+|---|---|
+| `agent_context` | best first call: token-budgeted briefing, disputes and stale facts first |
+| `recall_fact` | exact entity + attribute: current value, confidence, sources, full history, values a correction showed were never true, `as_of` time travel, guidance on what is safe to assert |
+| `recall`, `profile`, `what_changed` | natural-language lookup, everything about an entity, change feed since a date |
+| `remember_claims` | write structured claims (`marker=change` / `correction`, `valid_from`, `context`, `because`); returns each decision with a plain-English `meaning` |
+| `remember_text` | fallback: the built-in rule parser |
+| `explain_memory`, `review_queue`, `resolve_review` | why is this believed, what needs a human, settle it |
+| `list_attributes`, `list_sources`, `set_source_trust` | shared vocabulary and source reliability |
+
+**See it without an LLM:** `python -m memorymesh agent-demo` spawns the server and plays the tool calls an agent would make over a real
+MCP connection (conflicts, a rumor, a dispute, a scoped fact, a correction, then the briefing, time travel and provenance).
+Add `--ui` to write into the web app's data dir, then `python -m memorymesh serve` to watch that memory in the browser. The web app and
+the MCP server share one state file and pick up each other's writes.
+
+**Live-model test:** `python -m memorymesh live-test` drives a REAL model (the Claude Code CLI, using your existing login; no API key
+is handled by this repo) through 9 fresh sessions that share nothing but the memory file: 6 messages to remember (a wiki fact, a migration,
+a Slack rumor, a two-source disagreement, a wrong location and its correction) and 3 questions. It then checks the memory state, which tools
+and markers the model chose, and what it told the user. Cost is roughly $0.15-0.20 per run of your Claude usage.
+
+| run | result | what it showed |
+|---|---|---|
+| 1 | 14/14 (with a lenient check) | the model used the tools correctly (`marker='change'`, `marker='correction'`, honest sources, read-before-answer), but asked "was Cork ever correct?" it answered *"I can't tell"*: corrected-as-never-true values were stored but not exposed to the model. It also quoted two different numbers (raw and calibrated) and over-hedged. |
+| after fixing both | 14/14, 14/14 (check tightened to require a definite answer) | the model now says *"Cork was never correct… marked as never true"*; agents get one confidence number plus a label |
+
+Read this as two samples of a non-deterministic model on one scenario, not a benchmark. The checks on the model's prose are keyword based.
+The fix and the test were written by the same person, so the second and third runs are a regression check for that gap, not independent evidence.
+
+**Try it with Claude:** tell it "Server A uses Python 3.10 (from the wiki)", later "Server A migrated to Python 3.12 last month", then
+ask "what Python does Server A run, and what did it run in March?". It should call `remember_claims` and `recall_fact`.
+
+*Honest limits:* the live test used one model family and one scenario, so how well other LLMs extract claims and follow the protocol is
+untested. The calibrated `probability` is exposed by the web API and UI only; agents get the raw `confidence` plus a label, because the
+calibration map was fitted on a harsh simulation and made a fact from a trusted source read as "34% likely correct". Two processes writing at the same moment can overwrite each other
+(last write wins); this is built for one user and one agent.
+
 ## Architecture
 
 ```
@@ -70,10 +124,11 @@ pro/
 │  │  ├─ nlp/extractor.py        rules → structured claims (optional LLM extractor, untested)
 │  │  ├─ query/                  ask · lookup · compose · profile · diff · explain · intent · context · counterfactual
 │  │  ├─ eval/                   benchmark · handwritten · generated · simulate · tune · perf · baselines
+│  │  ├─ agent/                  MCP server for AI agents: tools · server · demo
 │  │  ├─ demo/                   story (19-step demo) · chaos · cli
 │  │  ├─ api/                    FastAPI: main (factory) · routes/ · service (state, locking, debounced save) · schemas · config
 │  │  └─ cli.py                  `python -m memorymesh <command>`
-│  └─ tests/                     50 tests (extractor, engine, dynamics, core, eval, output features, API)
+│  └─ tests/                     59 tests (extractor, engine, dynamics, core, eval, output features, API, agent/MCP)
 └─ frontend/                     Vite + React + TypeScript (typed API client, store, components)
 ```
 
@@ -88,6 +143,9 @@ cd backend
 pip install -e ".[dev]"                  # or just: pip install fastapi uvicorn   (the core needs nothing)
 python -m memorymesh serve               # API + built UI on http://127.0.0.1:8765   (API docs: /docs)
 python -m memorymesh demo                # narrated CLI walk-through (19 steps)
+python -m memorymesh mcp                 # MCP server (stdio) for AI agents
+python -m memorymesh agent-demo          # a scripted agent using it over MCP (add --ui to see it in the web app)
+python -m memorymesh live-test           # a REAL model using it over MCP (needs the Claude Code CLI; uses your Claude usage)
 python -m memorymesh bench               # 18 hand-written conflict scenarios vs. naive memories
 python -m memorymesh generated 200       # 1,000 randomised scenarios from templates
 python -m memorymesh simulate            # held-out ground-truth simulation (noisy, changing world)

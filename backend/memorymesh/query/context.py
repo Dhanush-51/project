@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from memorymesh.core.calibration import probability
 from memorymesh.core.engine import MemoryMesh
-from memorymesh.core.models import ACTIVE, DISPUTED, parse_iso
+from memorymesh.core.models import ACTIVE, DISPUTED, INVALIDATED, parse_iso
 from memorymesh.query.facts import holds
 from memorymesh.query.lookup import find_subject
 
@@ -65,12 +65,12 @@ def _entity_block(mesh: MemoryMesh, subj: str, at: datetime) -> Tuple[List[Tuple
             if m.review:
                 flags.append(f"needs review: {m.review.get('reason', 'premise changed')}")
                 prio = 1
-            band = "high" if prob >= 0.8 else "medium" if prob >= 0.5 else "low"
+            band = "high" if conf >= 0.8 else "medium" if conf >= 0.5 else "low"
             tail = f" [{'; '.join(flags)}]" if flags else ""
             out.append(
                 (
                     prio,
-                    f"- {label}: {m.value} ({band}: ~{prob:.0%} likely correct{since}; per {_best_source(mesh, m)}){tail}",
+                    f"- {label}: {m.value} ({band} confidence {conf:.2f}{since}; per {_best_source(mesh, m)}){tail}",
                     {
                         "entity": name,
                         "attribute": attr,
@@ -80,6 +80,14 @@ def _entity_block(mesh: MemoryMesh, subj: str, at: datetime) -> Tuple[List[Tuple
                         "state": "stale" if flags and flags[0].startswith("STALE") else "current",
                         "memory_id": m.id,
                     },
+                )
+            )
+        for m in [m for m in ms if m.status == INVALIDATED][-2:]:
+            out.append(
+                (
+                    2,
+                    f"- {label} (corrected): {m.value} was WRONG - it was never true, so do not report it as history",
+                    {"entity": name, "attribute": attr, "value": m.value, "state": "corrected", "memory_id": m.id},
                 )
             )
         past = sorted(
