@@ -10,6 +10,50 @@ already believes, and it records *why*, with numbers.
 "Server A uses Python 3.9." (rumor)   →  REJECT     quarantined, kept for audit
 ```
 
+## Quick start (5 minutes)
+
+**You need:** Python 3.9+ and Node.js 18+ (Node is only needed to build the web UI).
+
+**1. Get the code**
+```bash
+git clone https://github.com/Dhanush-51/project.git
+cd project
+```
+
+**2. Install the backend** (the engine itself needs nothing; the web server needs two packages)
+```bash
+cd backend
+pip install fastapi uvicorn
+```
+
+**3. Build the web UI** (once)
+```bash
+cd ../frontend
+npm install
+npm run build
+cd ../backend
+```
+
+**4. Start it**
+```bash
+python -m memorymesh serve
+```
+Open **http://127.0.0.1:8765** in your browser.
+
+**5. Try it** (in the web page)
+1. Click **⏯ Autoplay story** (or **Run all**) in the header to play the 19-step story with deliberately conflicting facts.
+2. Type `Server A migrated to Python 3.12.` in the box: a live preview shows what memory *would* do before you save it. Press **Remember ✍** to commit it.
+3. Type a question (button turns into **Ask memory ❓**): `What Python version does Server A use?`, `Tell me about Server A`, or `What changed for Server A since 2024-05-01?`.
+4. Click any memory in the graph, then **why?**, to see its sources, scores and "what would flip this".
+
+**No browser? No Node?** Skip steps 3 and 4 and run `python -m memorymesh demo` for a narrated run in the terminal.
+
+**Developing the UI** (live reload): run the backend as above, then in another terminal `cd frontend && npm run dev` and open http://localhost:5173.
+
+**Everything else is optional** (`bench`, `simulate`, `calibration`, `perf`, tests): they only measure the engine, and none is needed to use it. See *Run it* below.
+
+If a port is busy: `python -m memorymesh serve --port 9000`.
+
 ## Architecture
 
 ```
