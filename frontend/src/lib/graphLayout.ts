@@ -1,10 +1,10 @@
-import type { Edge, Entity, Memory } from '../api/types'
+import type { GraphEdgeIn, GraphEntity, GraphMemory } from './graphTypes'
 
 export interface GNode {
   id: string
   kind: 'ent' | 'mem'
-  ent?: Entity
-  mem?: Memory
+  ent?: GraphEntity
+  mem?: GraphMemory
   x: number
   y: number
   vx: number
@@ -26,7 +26,7 @@ export interface Graph {
 export const emptyGraph = (): Graph => ({ nodes: new Map(), edges: [] })
 
 /** Build nodes/edges for the visible memories, preserving positions of nodes that already existed. */
-export function buildGraph(entities: Entity[], memories: Memory[], edges: Edge[], old: Graph, W: number, H: number) {
+export function buildGraph(entities: GraphEntity[], memories: GraphMemory[], edges: GraphEdgeIn[], old: Graph, W: number, H: number) {
   const ids = new Set(memories.map((m) => m.id))
   const ents = new Set(memories.map((m) => m.subject))
   const nodes = new Map<string, GNode>()

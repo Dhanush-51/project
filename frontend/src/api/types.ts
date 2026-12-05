@@ -107,6 +107,7 @@ export interface Snapshot {
   sources: Source[]
   review: string[]
   demo: DemoInfo
+  namespace: string
 }
 
 // ---------------------------------------------------------------- answers
@@ -290,4 +291,134 @@ export interface CalibrationReport {
   calibrated: CalMetrics
   selective: SelectiveRow[]
   note: string
+}
+
+// ---------------------------------------------------------------- namespaces
+export interface NamespaceInfo {
+  name: string
+  memories: number
+  decisions: number
+}
+
+export interface NamespaceList {
+  default: string
+  namespaces: NamespaceInfo[]
+}
+
+export interface NamespaceCreated {
+  name: string
+  created: boolean
+  memories: number
+}
+
+// ---------------------------------------------------------------- compare with naive memories
+export interface CompareCell {
+  value: string | null
+}
+
+export interface CompareRow {
+  entity: string
+  attribute: string
+  pretty_attribute: string
+  memorymesh: { value: string | null; state: string; confidence: number | null; note?: string }
+  overwrite: CompareCell
+  latest: CompareCell
+  differs: { overwrite: boolean; latest: boolean }
+  why: string[]
+}
+
+export interface CompareReport {
+  as_of: string
+  rows: CompareRow[]
+  summary: {
+    slots: number
+    overwrite_differs: number
+    latest_differs: number
+    either_differs: number
+    history_preserved: number
+  }
+  note: string
+}
+
+// ---------------------------------------------------------------- replay
+export interface ReplayStepInfo {
+  step: number
+  at: string | null
+  label: string
+  actions: Action[]
+  source: string
+}
+
+export interface ReplayIndex {
+  total: number
+  steps: ReplayStepInfo[]
+}
+
+export interface ReplayMemory {
+  id: string
+  subject: string
+  display_subject: string
+  attribute: string
+  pretty_attribute: string
+  value: string
+  context: string[]
+  status: MemStatus
+  state: MemState
+  valid_from: string | null
+  valid_to: string | null
+  review: boolean
+  depends_on: string[]
+}
+
+export interface ReplayState {
+  total: number
+  step: number
+  at: string | null
+  label?: string
+  memories: ReplayMemory[]
+  edges: { type: string; src: string; dst: string }[]
+  decisions: Decision[]
+  changed?: string[]
+}
+
+// ---------------------------------------------------------------- entities & aliases
+export interface EntityInfo {
+  key: string
+  name: string
+  aliases: string[]
+  memories: number
+}
+
+export interface AliasSuggestion {
+  a: string
+  b: string
+  score: number
+  reason: string
+}
+
+export interface AutoMerge {
+  alias: string
+  target: string
+  score: number
+  reason: string
+  auto: boolean
+}
+
+export interface AliasesResponse {
+  entities: EntityInfo[]
+  suggestions: AliasSuggestion[]
+  auto_merges: AutoMerge[]
+}
+
+export interface AliasResult {
+  ok: boolean
+  alias: string
+  target: string
+  moved: number
+  conflicts: number
+}
+
+export interface FindResult {
+  query: string
+  matches: { entity: string; name: string; score: number }[]
 }

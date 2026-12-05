@@ -90,6 +90,8 @@ a real MCP stdio connection.)*
 | `remember_text` | fallback: the built-in rule parser |
 | `explain_memory`, `review_queue`, `resolve_review` | why is this believed, what needs a human, settle it |
 | `list_attributes`, `list_sources`, `set_source_trust` | shared vocabulary and source reliability |
+| `find_entity`, `list_entities`, `add_alias` | resolve a description to an entity, see aliases and possible duplicates, merge two names |
+| `list_namespaces` | all isolated memories; every other tool takes an optional `namespace` (e.g. `user:alice`) |
 
 **See it without a model:** `python -m memorymesh agent-demo` spawns the server and plays the tool calls an agent would make over a real
 MCP connection (conflicts, a rumor, a dispute, a scoped fact, a correction, then the briefing, time travel and provenance).
@@ -138,7 +140,7 @@ pro/
 │  │  ├─ demo/                   story (19-step demo) · chaos · cli
 │  │  ├─ api/                    FastAPI: main (factory) · routes/ · service (state, locking, debounced save) · schemas · config
 │  │  └─ cli.py                  `python -m memorymesh <command>`
-│  └─ tests/                     69 tests (extractor, engine, dynamics, core, eval, output features, API, agent/MCP, Gemini)
+│  └─ tests/                     95 tests (extractor, engine, dynamics, core, eval, output features, API, agent/MCP, Gemini, entities, replay, compare, semantic, namespaces)
 └─ frontend/                     Vite + React + TypeScript (typed API client, store, components)
 ```
 
@@ -188,8 +190,15 @@ Environment: `MEMORYMESH_DATA` (state dir, default `backend/data`), `MEMORYMESH_
 | `GET /api/calibration` | reliability tables: raw confidence vs calibrated probability (held-out simulated worlds) |
 | `POST /api/review` · `/api/advance` · `/api/source` | resolve a review item · move the clock · register a source |
 | `POST /api/chaos` · `/api/demo/next` · `/api/demo/all` · `/api/reset` | colliding-statement generator · guided demo · reset |
+| `GET /api/compare?as_of=` | the same stream through an overwrite memory, a latest-timestamp log and MemoryMesh: where do they disagree, and why |
+| `GET /api/replay` · `/api/replay/{step}` | step-by-step history: the graph exactly as it was after each operation, with that step's decisions and score breakdown |
+| `GET/POST /api/aliases` | entities, their aliases, automatic fuzzy merges, look-alike suggestions · declare two names the same entity |
+| `POST /api/find` | which entity does this description refer to? (`"that box in Dublin"`), ranked with similarity |
+| `GET/POST /api/namespaces` | isolated memories per user / agent / project |
 
-Request bodies are validated with pydantic (bad input → 422); errors are `{"error": "..."}`. OpenAPI at `/docs`.
+Every endpoint above also takes `?ns=<namespace>` (default `default`). Request bodies are validated with pydantic.
+
+Bad input → 422; errors are `{"error": "..."}`. OpenAPI at `/docs`.
 
 ## What it does (mapped to the challenge)
 
@@ -225,6 +234,44 @@ timeline scrubber, time-lapse, chaos injection, autoplay of the 19-step story, p
   thresholds against real ingest (just above the bar replaces, just below does not). Nothing is written to the mesh.
 - **LLM-ready context block** (`/api/context`). Markdown under a token budget, warnings first (DISPUTED / STALE / needs review),
   then confident facts with calibrated probabilities, then recent history, with an explicit "do not assert disputed values" rule.
+
+## Entities, namespaces, comparison, replay, description lookup
+
+- **Entity matching.** `srv-a`, `ServerA` and `Server A` resolve to one entity: names are normalised (separators, camelCase,
+  abbreviations like srv/svc/db/gw) and typo-level differences between words merge automatically (similarity >= 0.88, stdlib
+  `difflib`). It is deliberately conservative, because a wrong merge silently corrupts memory while a missed one only costs a duplicate:
+  identifier tokens (the `A` in `Server A`, `v2`, `node10`) must match **exactly**, so `Server A` never merges with `Server B`; a tie
+  between two candidates is never guessed. Weaker look-alikes (`Alice` / `Alicia`) are only *suggested*. Automatic merges are recorded
+  (and shown) so they can be audited. `add_alias` merges by hand: memories move across, and if two live values then conflict they become
+  a DISPUTE instead of one silently winning. Switch off with `Params(fuzzy_entities=False)`.
+- **Namespaces** give each user, agent or project an isolated memory (`?ns=user:alice`, or `namespace=` on every MCP tool): entities,
+  memories, sources and history never cross. `default` keeps the original file; others live under `data/spaces/`. Names are validated
+  (no path tricks) and capped at 200.
+- **Side-by-side comparison** reconstructs two common designs from the decision log, so nothing is stored or can drift: an *overwrite*
+  memory (last message wins, whatever its source, scope or age) and a *latest-timestamp log*. Rows where they disagree with MemoryMesh come
+  with the reason (e.g. "the last message was a Slack rumor; MemoryMesh rejected it: ..."). No ground truth exists in a live stream, so
+  "differs" is not "wrong": read the reason.
+- **Decision replay.** Every operation records a light state patch, so any step can be rebuilt exactly (graph, statuses, validity, the
+  decisions and their score breakdown) without re-running anything. Dry-run previews leave no trace. Memories saved before this feature
+  have no history to replay; new statements are recorded.
+- **Finding an entity from a description** (`"that box in Dublin"`) uses idf-weighted word coverage + cosine over a small document per
+  entity (names, attributes, values, the attribute's everyday words), with stemming and near-miss spellings. Default is stdlib-only and
+  lexical, **not** truly semantic: it links words that appear in memory and will not link "the machine in the Irish capital" to Dublin.
+  A capitalised name in the description (`Oslo`) must exist exactly in the entity or it is vetoed. `MEMORYMESH_EMBEDDER=gemini` plugs in
+  Gemini embeddings (offline-tested only, never run against the real API). Matches are flagged "interpreted" in the answer.
+  Measured with `python -m memorymesh semantic-eval` (my own hand-written world of 6 entities, not a benchmark):
+
+  | query set | found | wrong entity | non-existent things matched |
+  |---|---|---|---|
+  | dev (used to tune) | 10/10 | 0 | 0/3 |
+  | held-out (I saw its misses while designing) | 9/10 | 0 | 0/6 |
+  | fresh #1 (a false positive led to a rule change) | 10/12 | 0 | 0/6 |
+  | **fresh #2 (written blind, run once)** | **9/12** | **0** | **0/6** |
+
+  The exact-name lookup alone found 0 of 12 on fresh #2. Every miss is a safe "no confident match", never a wrong answer. I tuned
+  against the first three sets, so the last row is the honest number; the filler-verb list was extended afterwards (no change on that set).
+- **A pre-existing bug found on the way:** "Where does Bob work?" used to answer with Bob's Python version when no employer was stored.
+  It now says "no employer recorded" and lists what is known.
 
 ## Engine design notes
 

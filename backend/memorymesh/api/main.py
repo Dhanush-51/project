@@ -6,12 +6,14 @@ from contextlib import asynccontextmanager
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from memorymesh.api.config import Settings
-from memorymesh.api.routes import demo, memory
+from memorymesh.api.routes import demo, insight, memory
 from memorymesh.api.service import MeshService
 
 NO_UI = (
@@ -44,10 +46,20 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     )
     app.include_router(memory.router)
     app.include_router(demo.router)
+    app.include_router(insight.router)
 
     @app.exception_handler(HTTPException)
     async def http_error(_: Request, exc: HTTPException):
         return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_: Request, exc: RequestValidationError):
+        msg = "; ".join(f"{'.'.join(str(x) for x in e['loc'][1:]) or e['loc'][0]}: {e['msg']}" for e in exc.errors())
+        return JSONResponse({"error": msg, "detail": jsonable_encoder(exc.errors())}, status_code=422)
+
+    @app.exception_handler(ValueError)
+    async def bad_value(_: Request, exc: ValueError):
+        return JSONResponse({"error": str(exc)}, status_code=422)
 
     @app.exception_handler(Exception)
     async def unhandled(_: Request, exc: Exception):

@@ -78,10 +78,12 @@ class GeminiAgentTests(unittest.TestCase):
         self.assertEqual(first["model"], "gemini-test")
         self.assertIn("long-term memory", first["config"].system_instruction)
         decls = {d.name: d for d in first["config"].tools[0].function_declarations}
-        self.assertEqual(len(decls), 13)
+        self.assertEqual(len(decls), 17)
         props = decls["remember_claims"].parameters.properties["claims"].items.properties
         self.assertIn("WRONG", props["marker"].description)
         self.assertTrue(all(p.description for p in props.values()))
+        ns_desc = decls["recall_fact"].parameters.properties["namespace"].description
+        self.assertIn("Isolated memory", ns_desc)  # the namespace guidance reaches the model on every tool
         # the function result went back to the model on the second turn
         self.assertEqual(fake.calls[1]["n_contents"], 3)
 

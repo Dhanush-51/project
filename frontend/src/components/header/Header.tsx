@@ -1,5 +1,6 @@
 import { day } from '../../lib/format'
 import { useStore } from '../../store/useStore'
+import { NamespaceSwitcher } from './NamespaceSwitcher'
 import { ChaosButton, DemoControls, TimeControls } from './Controls'
 
 export function Header() {
@@ -10,6 +11,7 @@ export function Header() {
         Memory<span>Mesh</span>
       </h1>
       <span className="tagline">conflict-aware, bitemporal, provenance-tracked long-term memory</span>
+      <NamespaceSwitcher />
       <span className="grow" />
       <span className="tagline clock">
         memory clock: <b>{now ? day(now) : '—'}</b>

@@ -32,6 +32,12 @@ class ReviewMixin:
                 self._propagate(d, f"upstream premise {changed.id} changed", at, source, seen)
 
     def resolve_review(self, mem_id: str, keep: bool, source: str = "reviewer") -> Memory:
+        start = len(self.decisions)
+        m = self._resolve_review_core(mem_id, keep, source)
+        self._trace_step(start)
+        return m
+
+    def _resolve_review_core(self, mem_id: str, keep: bool, source: str = "reviewer") -> Memory:
         m = self.memories[mem_id]
         at = self.now()
         if keep:

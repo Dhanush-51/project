@@ -1,10 +1,24 @@
 import { create } from 'zustand'
-import { api, ApiError } from '../api/client'
-import type { Action, Answer, Decision, Explain, Snapshot } from '../api/types'
+import { api, ApiError, DEFAULT_NS, NS_PATTERN, setClientNamespace } from '../api/client'
+import type { Action, Answer, Decision, Explain, NamespaceInfo, Snapshot } from '../api/types'
 import { splitList } from '../lib/format'
 
-export type TabId = 'graph' | 'timeline' | 'table' | 'review' | 'context' | 'calibration'
-export const TAB_IDS: TabId[] = ['graph', 'timeline', 'table', 'review', 'context', 'calibration']
+export type TabId =
+  | 'graph' | 'timeline' | 'table' | 'review' | 'compare' | 'replay' | 'entities' | 'context' | 'calibration'
+export const TAB_IDS: TabId[] = [
+  'graph', 'timeline', 'table', 'review', 'compare', 'replay', 'entities', 'context', 'calibration',
+]
+
+const NS_KEY = 'mm.ns'
+/** Active namespace at startup: ?ns= beats localStorage beats "default". */
+function initialNamespace(): string {
+  let ns: string | null = null
+  try { ns = new URLSearchParams(location.search).get('ns') } catch { /* no window */ }
+  if (!ns) { try { ns = localStorage.getItem(NS_KEY) } catch { /* storage blocked */ } }
+  return ns && NS_PATTERN.test(ns) ? ns : DEFAULT_NS
+}
+const startNs = initialNamespace()
+setClientNamespace(startNs)
 
 export interface Toast {
   id: number
@@ -18,6 +32,8 @@ export interface ComposerState { text: string; source: string; date: string; ctx
 export interface AskForm { q: string; ctx: string; asof: string }
 
 interface Store {
+  ns: string
+  namespaces: NamespaceInfo[]
   snap: Snapshot | null
   error: string | null
   pending: number
@@ -38,6 +54,9 @@ interface Store {
   askForm: AskForm
 
   setTab: (t: TabId) => void
+  setNs: (ns: string) => Promise<void>
+  loadNamespaces: () => Promise<void>
+  createNamespace: (name: string) => Promise<string | null>
   setShowAll: (v: boolean) => void
   setScrub: (at: number | null) => void
   setComposer: (p: Partial<ComposerState>) => void
@@ -95,6 +114,8 @@ export const useStore = create<Store>((set, get) => {
   }
 
   return {
+    ns: startNs,
+    namespaces: [],
     snap: null,
     error: null,
     pending: 0,
@@ -115,6 +136,48 @@ export const useStore = create<Store>((set, get) => {
     askForm: { q: '', ctx: '', asof: '' },
 
     setTab: (tab) => set({ tab }),
+
+    loadNamespaces: async () => {
+      try {
+        const r = await api.namespaces()
+        set({ namespaces: r.namespaces })
+      } catch { /* the switcher still works with the active namespace alone */ }
+    },
+
+    setNs: async (ns) => {
+      if (!NS_PATTERN.test(ns) || ns === get().ns) return
+      stopAutoplay()
+      stopTimelapse()
+      setClientNamespace(ns)
+      try { localStorage.setItem(NS_KEY, ns) } catch { /* storage blocked */ }
+      try {
+        const url = new URL(location.href)
+        if (ns === DEFAULT_NS) url.searchParams.delete('ns')
+        else url.searchParams.set('ns', ns)
+        history.replaceState(null, '', url)
+      } catch { /* ignore */ }
+      prevSig = new Map()
+      set({
+        ns, snap: null, answer: null, explain: null, selectedId: null, note: null, scrubAt: null, pulse: {}, error: null,
+        composer: { ...get().composer, text: '' },
+      })
+      await get().refresh()
+      await get().loadNamespaces()
+    },
+
+    /** Creates (or opens) a namespace and switches to it. Returns an error message, or null on success. */
+    createNamespace: async (name) => {
+      const n = name.trim()
+      if (!NS_PATTERN.test(n)) return 'Use 1–64 characters: letters, digits and . _ : @ - (start with a letter or digit)'
+      try {
+        await api.createNamespace(n)
+      } catch (e) {
+        return e instanceof Error ? e.message : String(e)
+      }
+      await get().setNs(n)
+      await get().loadNamespaces()
+      return null
+    },
     setShowAll: (showAll) => set({ showAll }),
     setScrub: (scrubAt) => set({ scrubAt }),
     setComposer: (p) => set((s) => ({ composer: { ...s.composer, ...p } })),

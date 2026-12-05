@@ -4,7 +4,8 @@
 
 The AI does the language understanding (it extracts structured claims); MemoryMesh does the belief revision:
 replace / modify / coexist / reinforce / reject / dispute, with temporal validity, provenance and confidence.
-State lives in the same JSON file as the web UI (MEMORYMESH_DATA), so you can watch the agent's memory in the browser.
+State lives in the same JSON files as the web UI (MEMORYMESH_DATA), so you can watch the agent's memory in the browser.
+Every tool takes an optional `namespace` (an isolated memory per user/agent); MEMORYMESH_NAMESPACE sets the default.
 """
 
 from __future__ import annotations
@@ -27,8 +28,10 @@ WHEN TO READ
 - Before answering anything about a person, system, project or preference you may have been told before, call
   `agent_context` (best: compact, token-budgeted) or `recall_fact` (exact entity + attribute) FIRST.
 - State values plainly only if they are 'current' and the confidence is high. If the result says DISPUTED, STALE or
-  needs_review, say so instead of guessing. Historical values are history, never the present.
+  needs_review, say so instead of guessing. Historical values are history, never the present. A value listed under
+  `corrected_values` was WRONG, not history.
 - Use `what_changed` for 'what's new since …' and `recall_fact(as_of=…)` for 'what was it in March?'.
+- If you only have a description ('the box in Dublin'), call `find_entity` first; do not guess an entity.
 
 WHEN TO WRITE (call `remember_claims`)
 - When the user states a fact, or a tool/document you trust reveals one. Extract each fact as a structured claim:
@@ -42,8 +45,19 @@ WHEN TO WRITE (call `remember_claims`)
 - Read the returned `meaning` of each decision. REJECT means your claim was NOT adopted; DISPUTE means unresolved.
   If something needs attention, tell the user.
 
+ENTITIES: reuse the exact same name for the same thing. Obvious variants ('srv-a' for 'Server A') are merged automatically and
+reported as `entity_merges`; for anything less obvious call `add_alias`. `list_entities` shows possible duplicates.
+
+NAMESPACES: when you serve more than one user, team or project, pass `namespace='user:<id>'` on EVERY call. Memories never
+cross namespaces. Never store one person's facts in another's namespace.
+
 REVIEW: when a fact's premise changed, `review_queue` lists dependants to re-confirm; use `resolve_review`.
 """
+
+NS = Annotated[
+    str,
+    Field(description="Isolated memory to use, e.g. 'user:alice'. Empty = the default memory. Same on every call."),
+]
 
 
 def build_server(service: Optional[MeshService] = None) -> FastMCP:
@@ -62,10 +76,12 @@ def build_server(service: Optional[MeshService] = None) -> FastMCP:
             List[str], Field(description="Scope tags applied to every claim, e.g. ['staging']. Empty for none.")
         ] = [],  # noqa: B006  (pydantic copies defaults; kept non-nullable so schema descriptions survive)
         quote: Annotated[str, Field(description="The original sentence, kept as provenance.")] = "",
+        namespace: NS = "",
     ) -> dict:
         """Store facts with belief revision. Decides replace/modify/coexist/reinforce/reject/dispute per claim,
         keeps old values as history, and returns what it decided and why."""
-        return tools.remember_claims(claims, source, observed_at or None, context or None, quote)
+        with tools.namespace(namespace):
+            return tools.remember_claims(claims, source, observed_at or None, context or None, quote)
 
     @mcp.tool()
     def remember_text(
@@ -73,10 +89,12 @@ def build_server(service: Optional[MeshService] = None) -> FastMCP:
         source: Annotated[str, Field(description="Who/what this came from, e.g. 'wiki'.")],
         observed_at: Annotated[str, Field(description="ISO timestamp you learned it. Empty = now.")] = "",
         context: Annotated[List[str], Field(description="Scope tags, e.g. ['staging']. Empty for none.")] = [],  # noqa: B006
+        namespace: NS = "",
     ) -> dict:
         """Fallback: store a plain English statement using the built-in rule parser. Prefer remember_claims
         (you understand language far better than the rule parser)."""
-        return tools.remember_text(text, source, observed_at or None, context or None)
+        with tools.namespace(namespace):
+            return tools.remember_text(text, source, observed_at or None, context or None)
 
     @mcp.tool()
     def recall_fact(
@@ -84,33 +102,43 @@ def build_server(service: Optional[MeshService] = None) -> FastMCP:
         attribute: Annotated[str, Field(description="e.g. 'python_version' (see list_attributes)")],
         as_of: Annotated[str, Field(description="ISO date to time-travel to. Empty for now.")] = "",
         context: Annotated[List[str], Field(description="e.g. ['staging']. Empty for the unscoped value.")] = [],  # noqa: B006
+        namespace: NS = "",
     ) -> dict:
         """Exact lookup of one attribute: the current value(s) with confidence and sources, plus full history,
         rejected claims and values that a correction showed were never true. Includes `guidance` on what you may safely assert."""
-        return tools.recall_fact(entity, attribute, as_of or None, context or None)
+        with tools.namespace(namespace):
+            return tools.recall_fact(entity, attribute, as_of or None, context or None)
 
     @mcp.tool()
     def recall(
         question: Annotated[str, Field(description="Natural language, e.g. 'Where is Server A hosted?'")],
         as_of: Annotated[str, Field(description="ISO date to time-travel to. Empty for now.")] = "",
         context: Annotated[List[str], Field(description="e.g. ['staging']. Empty for none.")] = [],  # noqa: B006
+        namespace: NS = "",
     ) -> dict:
-        """Natural-language lookup; also answers 'tell me about X' and 'what changed for X since DATE'."""
-        return tools.recall(question, as_of or None, context or None)
+        """Natural-language lookup; also answers 'tell me about X' and 'what changed for X since DATE'.
+        Descriptions like 'the box in Dublin' are matched to an entity and flagged as interpreted."""
+        with tools.namespace(namespace):
+            return tools.recall(question, as_of or None, context or None)
 
     @mcp.tool()
-    def profile(entity: str, as_of: Annotated[str, Field(description="ISO date. Empty for now.")] = "") -> dict:
+    def profile(
+        entity: str, as_of: Annotated[str, Field(description="ISO date. Empty for now.")] = "", namespace: NS = ""
+    ) -> dict:
         """Everything currently believed about an entity, with health flags (disputed / stale / needs review)."""
-        return tools.profile(entity, as_of or None)
+        with tools.namespace(namespace):
+            return tools.profile(entity, as_of or None)
 
     @mcp.tool()
     def what_changed(
         since: Annotated[str, Field(description="ISO date")],
         entity: Annotated[str, Field(description="Empty for all entities")] = "",
         until: Annotated[str, Field(description="ISO date. Empty for now.")] = "",
+        namespace: NS = "",
     ) -> dict:
         """Typed change feed (changed / new / ended) with when and who said so."""
-        return tools.what_changed(since, entity or None, until or None)
+        with tools.namespace(namespace):
+            return tools.what_changed(since, entity or None, until or None)
 
     @mcp.tool()
     def agent_context(
@@ -119,42 +147,85 @@ def build_server(service: Optional[MeshService] = None) -> FastMCP:
         ] = "",
         entity: Annotated[str, Field(description="Entity name to focus on. May be empty.")] = "",
         max_tokens: Annotated[int, Field(ge=60, le=4000)] = 400,
+        namespace: NS = "",
     ) -> dict:
         """The best first call: a compact, token-budgeted briefing of what you may assert and what you must hedge,
         with disputes and stale facts listed first."""
-        return tools.agent_context(question or None, entity or None, max_tokens)
+        with tools.namespace(namespace):
+            return tools.agent_context(question or None, entity or None, max_tokens)
 
     @mcp.tool()
-    def explain_memory(memory_id: str) -> dict:
+    def find_entity(
+        description: Annotated[str, Field(description="How the user referred to it, e.g. 'the box in Dublin'.")],
+        namespace: NS = "",
+    ) -> dict:
+        """Which known entity does a description refer to? Returns ranked candidates with similarity scores."""
+        with tools.namespace(namespace):
+            return tools.find_entity(description)
+
+    @mcp.tool()
+    def list_entities(namespace: NS = "") -> dict:
+        """Known entities with their aliases, automatic merges, and possible duplicates a human should judge."""
+        with tools.namespace(namespace):
+            return tools.list_entities()
+
+    @mcp.tool()
+    def add_alias(
+        alias: Annotated[str, Field(description="The other name, e.g. 'the Dublin box'.")],
+        entity: Annotated[str, Field(description="The canonical entity it refers to, e.g. 'Server A'.")],
+        namespace: NS = "",
+    ) -> dict:
+        """Declare that two names are the same entity. Memories already stored under the alias move across; if that
+        leaves two conflicting values they are marked DISPUTED, never silently merged."""
+        with tools.namespace(namespace):
+            return tools.add_alias(alias, entity)
+
+    @mcp.tool()
+    def explain_memory(memory_id: str, namespace: NS = "") -> dict:
         """Why is this believed? Sources, scores, the decisions that shaped it, and what evidence would flip it."""
-        return tools.explain_memory(memory_id)
+        with tools.namespace(namespace):
+            return tools.explain_memory(memory_id)
 
     @mcp.tool()
-    def review_queue() -> dict:
+    def review_queue(namespace: NS = "") -> dict:
         """Dependent facts whose premise changed, and unresolved disputes."""
-        return tools.review_queue()
+        with tools.namespace(namespace):
+            return tools.review_queue()
 
     @mcp.tool()
     def resolve_review(
-        memory_id: str, keep: Annotated[bool, Field(description="True = re-confirmed, False = invalidate")]
+        memory_id: str,
+        keep: Annotated[bool, Field(description="True = re-confirmed, False = invalidate")],
+        namespace: NS = "",
     ) -> dict:
         """Settle a review item after checking with the user or a trusted source."""
-        return tools.resolve_review(memory_id, keep)
+        with tools.namespace(namespace):
+            return tools.resolve_review(memory_id, keep)
 
     @mcp.tool()
-    def list_attributes() -> dict:
+    def list_attributes(namespace: NS = "") -> dict:
         """The attribute vocabulary (and whether each takes one value or many). Call before remember_claims."""
-        return tools.list_attributes()
+        with tools.namespace(namespace):
+            return tools.list_attributes()
 
     @mcp.tool()
-    def list_sources() -> dict:
+    def list_sources(namespace: NS = "") -> dict:
         """Known sources and their learned trust (0-1)."""
-        return tools.list_sources()
+        with tools.namespace(namespace):
+            return tools.list_sources()
 
     @mcp.tool()
-    def set_source_trust(name: str, trust: Annotated[float, Field(ge=0, le=1)], kind: str = "unknown") -> dict:
+    def set_source_trust(
+        name: str, trust: Annotated[float, Field(ge=0, le=1)], kind: str = "unknown", namespace: NS = ""
+    ) -> dict:
         """Set how reliable a source is (e.g. monitoring 0.95, wiki 0.65, slack-rumor 0.35)."""
-        return tools.set_source_trust(name, trust, kind)
+        with tools.namespace(namespace):
+            return tools.set_source_trust(name, trust, kind)
+
+    @mcp.tool()
+    def list_namespaces() -> dict:
+        """All isolated memories (namespaces) that exist, with their sizes."""
+        return tools.list_namespaces()
 
     @mcp.prompt()
     def memory_protocol() -> str:

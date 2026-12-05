@@ -1,10 +1,13 @@
 import { useRef } from 'react'
 import { TAB_IDS, useStore, type TabId } from '../../store/useStore'
 import { CalibrationPanel } from './CalibrationPanel'
+import { ComparePanel } from './ComparePanel'
 import { ContextPanel } from './ContextPanel'
+import { EntitiesPanel } from './EntitiesPanel'
 import { ExplainPanel } from './ExplainPanel'
 import { GraphPanel } from './GraphPanel'
 import { MemoryTable } from './MemoryTable'
+import { ReplayPanel } from './ReplayPanel'
 import { ReviewQueue } from './ReviewQueue'
 import { TimelinePanel } from './TimelinePanel'
 
@@ -13,6 +16,9 @@ const LABEL: Record<TabId, string> = {
   timeline: 'Timeline · time travel',
   table: 'All memories',
   review: 'Review queue',
+  compare: 'vs naive memory',
+  replay: 'Replay',
+  entities: 'Entities',
   context: 'Agent context',
   calibration: 'Calibration',
 }
@@ -64,6 +70,9 @@ export function CenterPanel() {
         {tab === 'timeline' && <TimelinePanel />}
         {tab === 'table' && <MemoryTable />}
         {tab === 'review' && <ReviewQueue />}
+        {tab === 'compare' && <ComparePanel />}
+        {tab === 'replay' && <ReplayPanel />}
+        {tab === 'entities' && <EntitiesPanel />}
         {tab === 'context' && <ContextPanel />}
         {tab === 'calibration' && <CalibrationPanel />}
       </div>

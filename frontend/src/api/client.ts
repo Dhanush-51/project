@@ -1,5 +1,6 @@
 import type {
-  Answer, CalibrationReport, ChaosItem, ContextRequest, ContextResult, DemoStep, Explain, PreviewResult, Snapshot, StatementBody, TalkResult, Decision,
+  AliasesResponse, AliasResult, Answer, CalibrationReport, CompareReport, FindResult, NamespaceCreated,
+  NamespaceList, ReplayIndex, ReplayState, ChaosItem, ContextRequest, ContextResult, DemoStep, Explain, PreviewResult, Snapshot, StatementBody, TalkResult, Decision,
 } from './types'
 
 export class ApiError extends Error {
@@ -10,7 +11,18 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, body?: unknown): Promise<T> {
+// The active namespace is applied to every call in this one place (the store owns the choice).
+export const NS_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,63}$/
+export const DEFAULT_NS = 'default'
+let currentNs = DEFAULT_NS
+export const setClientNamespace = (ns: string): void => { currentNs = ns }
+export const getClientNamespace = (): string => currentNs
+
+const withNs = (path: string): string =>
+  path.startsWith('/api/namespaces') ? path : `${path}${path.includes('?') ? '&' : '?'}ns=${encodeURIComponent(currentNs)}`
+
+async function request<T>(rawPath: string, body?: unknown): Promise<T> {
+  const path = withNs(rawPath)
   let res: Response
   try {
     res = await fetch(path, body === undefined ? {} : {
@@ -29,7 +41,10 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
   }
   if (!res.ok) {
     const d = data as { error?: string; detail?: unknown } | null
-    const msg = d?.error ?? (typeof d?.detail === 'string' ? d.detail : `Request failed (${res.status})`)
+    const detail = Array.isArray(d?.detail)
+      ? (d!.detail as { msg?: string }[]).map((x) => x.msg).filter(Boolean).join('; ')
+      : typeof d?.detail === 'string' ? d.detail : ''
+    const msg = d?.error ?? (detail || `Request failed (${res.status})`)
     throw new ApiError(msg, res.status)
   }
   return data as T
@@ -50,5 +65,13 @@ export const api = {
   demoAll: () => request<{ steps: DemoStep[] }>('/api/demo/all', {}),
   context: (b: ContextRequest) => request<ContextResult>('/api/context', b),
   calibration: (worlds = 12) => request<CalibrationReport>(`/api/calibration?worlds=${worlds}`),
+  compare: (asOf?: string | null) => request<CompareReport>(`/api/compare${asOf ? `?as_of=${encodeURIComponent(asOf)}` : ''}`),
+  replayIndex: () => request<ReplayIndex>('/api/replay'),
+  replayStep: (step: number) => request<ReplayState>(`/api/replay/${step}`),
+  aliases: () => request<AliasesResponse>('/api/aliases'),
+  addAlias: (alias: string, target: string) => request<AliasResult>('/api/aliases', { alias, target }),
+  find: (query: string, k = 3) => request<FindResult>('/api/find', { query, k }),
+  namespaces: () => request<NamespaceList>('/api/namespaces'),
+  createNamespace: (name: string) => request<NamespaceCreated>('/api/namespaces', { name }),
   reset: () => request<{ ok: boolean }>('/api/reset', {}),
 }

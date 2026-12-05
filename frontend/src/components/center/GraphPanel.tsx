@@ -1,10 +1,31 @@
+import { useCallback } from 'react'
+import { useStore } from '../../store/useStore'
 import { GraphCanvas } from './GraphCanvas'
 import { TimeTravel } from './TimeTravel'
 
+const EMPTY: never[] = []
+
 export function GraphPanel() {
+  const snap = useStore((s) => s.snap)
+  const ns = useStore((s) => s.ns)
+  const showAll = useStore((s) => s.showAll)
+  const selectedId = useStore((s) => s.selectedId)
+  const scrubAt = useStore((s) => s.scrubAt)
+  const pick = useStore((s) => s.pick)
+  const pulses = useCallback(() => useStore.getState().pulse, [])
   return (
     <>
-      <GraphCanvas />
+      <GraphCanvas
+        cacheKey={`live:${ns}`}
+        entities={snap?.entities ?? EMPTY}
+        memories={snap?.memories ?? EMPTY}
+        edges={snap?.edges ?? EMPTY}
+        showAll={showAll}
+        scrubAt={scrubAt}
+        selectedId={selectedId}
+        pulses={pulses}
+        onPick={(id) => void pick(id)}
+      />
       <div className="legend">
         <span><i style={{ borderColor: 'var(--cur)' }} />current</span>
         <span><i style={{ borderColor: 'var(--hist)' }} />historical</span>

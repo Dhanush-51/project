@@ -27,6 +27,8 @@ class Params:
     # the held-out simulation and breaks a scenario, so it is off by default
     max_alternatives: int = 12  # cap on the 'other plausible values' count used by the LLR model
     promote_gap: float = 0.4  # Δlogit by which a rejected hypothesis must lead to overtake the belief
+    fuzzy_entities: bool = True  # merge typo-level / abbreviation variants of an entity name automatically
+    fuzzy_threshold: float = 0.88  # similarity needed for an automatic merge (identifiers must match exactly)
 
     def marker_bonus(self, marker: Optional[str]) -> float:
         return {"change": self.marker_change, "correction": self.marker_correction, "now": self.marker_now}.get(

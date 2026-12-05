@@ -6,15 +6,18 @@ fact carries ONE confidence number (evidence strength) with a label, and anythin
 
 from __future__ import annotations
 
+import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
-from memorymesh.api.service import MeshService
+from memorymesh.api.service import DEFAULT_NS, MeshService
 from memorymesh.core.models import ACTIVE, DISPUTED, Claim, canon, iso, parse_iso
 from memorymesh.core.schema import SPECS, pretty_attr, spec_for
-from memorymesh.query import ask, build_context, counterfactual, diff, explain
+from memorymesh.query import ask, build_context, counterfactual, diff, explain, find_entities
 from memorymesh.query.facts import fact_dict, holds
 from memorymesh.query.intent import is_question
 
@@ -153,9 +156,25 @@ def _fact(mesh, m, at) -> Dict[str, Any]:
     }
 
 
+_NAMESPACE: ContextVar[str] = ContextVar("memorymesh_namespace", default="")
+
+
 class AgentTools:
-    def __init__(self, service: MeshService):
+    def __init__(self, service: MeshService, default_namespace: str = ""):
         self.svc = service
+        self.default_ns = default_namespace or os.environ.get("MEMORYMESH_NAMESPACE") or DEFAULT_NS
+
+    def _ns(self) -> str:
+        return _NAMESPACE.get() or self.default_ns
+
+    @contextmanager
+    def namespace(self, name: str = ""):
+        """Run the enclosed tool calls against one namespace (an isolated memory); empty = the server's default."""
+        token = _NAMESPACE.set(name or "")
+        try:
+            yield
+        finally:
+            _NAMESPACE.reset(token)
 
     # ---------------------------------------------------------------- write
     def remember_claims(
@@ -168,24 +187,28 @@ class AgentTools:
     ) -> Dict[str, Any]:
         if not claims:
             return {"error": "no claims given"}
-        with self.svc.locked() as mesh:
+        with self.svc.locked(self._ns()) as mesh:
             at = parse_iso(observed_at) if observed_at else mesh.now()
+            merges_before = len(mesh.entity_merges)
             decisions = []
             for c in claims:
                 decisions += mesh.ingest(
                     "", source or "unknown", observed_at or None, context or None, claims=[_claim(c, quote, at)]
                 )
-            self.svc.save_soon()
-            return self._write_result(mesh, decisions)
+            self.svc.save_soon(self._ns())
+            out = self._write_result(mesh, decisions)
+            if len(mesh.entity_merges) > merges_before:
+                out["entity_merges"] = mesh.entity_merges[merges_before:]
+            return out
 
     def remember_text(
         self, text: str, source: str, observed_at: Optional[str] = None, context: Optional[List[str]] = None
     ) -> Dict[str, Any]:
         if is_question(text):
             return {"error": "that looks like a question; use recall or ask instead"}
-        with self.svc.locked() as mesh:
+        with self.svc.locked(self._ns()) as mesh:
             decisions = mesh.ingest(text, source or "unknown", observed_at or None, context or None)
-            self.svc.save_soon()
+            self.svc.save_soon(self._ns())
             return self._write_result(mesh, decisions)
 
     def _write_result(self, mesh, decisions) -> Dict[str, Any]:
@@ -200,7 +223,7 @@ class AgentTools:
         self, entity: str, attribute: str, as_of: Optional[str] = None, context: Optional[List[str]] = None
     ) -> Dict[str, Any]:
         """Exact slot lookup: everything known about one attribute of one entity, including history."""
-        with self.svc.locked() as mesh:
+        with self.svc.locked(self._ns()) as mesh:
             at = parse_iso(as_of) if as_of else mesh.now()
             subj = mesh._resolve(entity)
             attr = canon(attribute).replace(" ", "_")
@@ -261,7 +284,7 @@ class AgentTools:
 
     def recall(self, question: str, as_of: Optional[str] = None, context: Optional[List[str]] = None) -> Dict[str, Any]:
         """Natural-language lookup (entity + attribute are inferred from the question)."""
-        with self.svc.locked() as mesh:
+        with self.svc.locked(self._ns()) as mesh:
             r = ask(mesh, question, context or None, as_of or None)
             out: Dict[str, Any] = {
                 "kind": r["kind"],
@@ -303,7 +326,7 @@ class AgentTools:
         return self.recall(f"Tell me about {entity}", as_of)
 
     def what_changed(self, since: str, entity: Optional[str] = None, until: Optional[str] = None) -> Dict[str, Any]:
-        with self.svc.locked() as mesh:
+        with self.svc.locked(self._ns()) as mesh:
             t0 = parse_iso(since)
             t1 = parse_iso(until) if until else mesh.now()
             subj = mesh._resolve(entity) if entity else None
@@ -321,12 +344,12 @@ class AgentTools:
     def agent_context(
         self, question: Optional[str] = None, entity: Optional[str] = None, max_tokens: int = 400
     ) -> Dict[str, Any]:
-        with self.svc.locked() as mesh:
+        with self.svc.locked(self._ns()) as mesh:
             r = build_context(mesh, question, entity, max_tokens)
             return {"text": r["text"], "approx_tokens": r["approx_tokens"], "omitted": r["omitted"]}
 
     def explain_memory(self, memory_id: str) -> Dict[str, Any]:
-        with self.svc.locked() as mesh:
+        with self.svc.locked(self._ns()) as mesh:
             if memory_id not in mesh.memories:
                 return {"error": f"unknown memory_id {memory_id!r}"}
             r = explain(mesh, memory_id)
@@ -340,12 +363,12 @@ class AgentTools:
             }
 
     def what_would_flip(self, memory_id: str) -> Dict[str, Any]:
-        with self.svc.locked() as mesh:
+        with self.svc.locked(self._ns()) as mesh:
             return counterfactual(mesh, memory_id)
 
     # ---------------------------------------------------------------- review
     def review_queue(self) -> Dict[str, Any]:
-        with self.svc.locked() as mesh:
+        with self.svc.locked(self._ns()) as mesh:
             items = [
                 {
                     "memory_id": m.id,
@@ -364,16 +387,16 @@ class AgentTools:
             return {"needs_review": items, "open_disputes": disputes}
 
     def resolve_review(self, memory_id: str, keep: bool) -> Dict[str, Any]:
-        with self.svc.locked() as mesh:
+        with self.svc.locked(self._ns()) as mesh:
             if memory_id not in mesh.memories:
                 return {"error": f"unknown memory_id {memory_id!r}"}
             mesh.resolve_review(memory_id, keep)
-            self.svc.save_soon()
+            self.svc.save_soon(self._ns())
             return {"ok": True, "action": "kept (re-confirmed)" if keep else "invalidated"}
 
     # ---------------------------------------------------------------- vocabulary & sources
     def list_attributes(self) -> Dict[str, Any]:
-        with self.svc.locked() as mesh:
+        with self.svc.locked(self._ns()) as mesh:
             used = sorted({m.attribute for m in mesh.memories.values()})
             return {
                 "built_in": {
@@ -385,7 +408,7 @@ class AgentTools:
             }
 
     def list_sources(self) -> Dict[str, Any]:
-        with self.svc.locked() as mesh:
+        with self.svc.locked(self._ns()) as mesh:
             return {
                 "sources": sorted(
                     (
@@ -397,7 +420,46 @@ class AgentTools:
             }
 
     def set_source_trust(self, name: str, trust: float, kind: str = "unknown") -> Dict[str, Any]:
-        with self.svc.locked() as mesh:
+        with self.svc.locked(self._ns()) as mesh:
             mesh.sources.register(name, max(0.0, min(1.0, trust)), kind)
-            self.svc.save_soon()
+            self.svc.save_soon(self._ns())
             return {"ok": True, "source": name, "trust": trust}
+
+    # ---------------------------------------------------------------- entities & namespaces
+    def list_entities(self) -> Dict[str, Any]:
+        """Known entities with their aliases, automatic merges and look-alike pairs a human should judge."""
+        with self.svc.locked(self._ns()) as mesh:
+            by_target: Dict[str, List[str]] = {}
+            for alias, target in mesh.aliases.items():
+                by_target.setdefault(target, []).append(alias)
+            return {
+                "namespace": self._ns(),
+                "entities": [
+                    {"name": name, "aliases": sorted(by_target.get(k, [])), "memories": len(mesh.memories_of(k))}
+                    for k, name in mesh.entities.items()
+                ],
+                "possible_duplicates": mesh.suggest_aliases(10),
+                "automatic_merges": mesh.entity_merges[-10:],
+            }
+
+    def add_alias(self, alias: str, entity: str) -> Dict[str, Any]:
+        with self.svc.locked(self._ns()) as mesh:
+            if not alias.strip() or not entity.strip():
+                return {"error": "alias and entity must both be non-empty"}
+            out = mesh.add_alias(alias, entity)
+            self.svc.save_soon(self._ns())
+            return {"ok": True, "alias": alias, "entity": mesh.display(mesh._resolve(entity)), **out}
+
+    def find_entity(self, description: str, k: int = 3) -> Dict[str, Any]:
+        """Which entity does a description refer to? ('the box in Dublin')"""
+        with self.svc.locked(self._ns()) as mesh:
+            hits = find_entities(mesh, description, k)
+            return {
+                "matches": [{"entity": h["name"], "similarity": h["score"]} for h in hits],
+                "guidance": "Treat a similarity below ~0.55 as 'not found'. If two scores are close, ask the user."
+                if hits
+                else "No entity matches that description.",
+            }
+
+    def list_namespaces(self) -> Dict[str, Any]:
+        return {"current": self._ns(), "namespaces": self.svc.namespaces()}

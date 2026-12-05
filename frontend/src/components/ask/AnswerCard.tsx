@@ -4,7 +4,13 @@ import { useStore } from '../../store/useStore'
 import { Badge } from '../common/Badge'
 import { ProbabilityBadge, ProbBar } from '../common/Probability'
 
-const QUIET = ['history', 'rejected', 'other_contexts', 'none']
+const QUIET = ['history', 'rejected', 'other_contexts', 'none', 'interpreted', 'unknown_attribute']
+
+/** "Interpreted your description as Server A (similarity 0.62); …" -> "Interpreted as Server A (0.62)" */
+function interpretedLabel(text: string): string {
+  const m = /as (.+?) \(similarity ([\d.]+)\)/.exec(text)
+  return m ? `Interpreted as ${m[1]} (${m[2]})` : text
+}
 
 function FactList({ a }: { a: Answer }) {
   const pick = useStore((s) => s.pick)
@@ -67,6 +73,8 @@ function History({ a }: { a: Answer }) {
 
 export function AnswerCard({ a }: { a: Answer }) {
   const caveats = (a.caveats ?? []).filter((c) => !QUIET.includes(c.kind))
+  const interpreted = (a.caveats ?? []).filter((c) => c.kind === 'interpreted')
+  const unknown = (a.caveats ?? []).filter((c) => c.kind === 'unknown_attribute')
   const extra = a.kind === 'fact' ? a.answer.slice((a.summary ?? '').length).trim() : ''
   return (
     <div>
@@ -78,7 +86,17 @@ export function AnswerCard({ a }: { a: Answer }) {
         {a.probability != null && a.confidence != null && (
           <div className="muted raw-conf">raw evidence confidence {a.confidence.toFixed(2)} ({a.confidence_label}) · calibrated on simulated streams, not guaranteed on your data</div>
         )}
+        {interpreted.length > 0 && (
+          <div style={{ marginTop: 5 }}>
+            {interpreted.map((c, i) => (
+              <span key={i} className="chip info" title={c.text}><span aria-hidden="true">ℹ</span> {interpretedLabel(c.text)}</span>
+            ))}
+          </div>
+        )}
         {extra && <div className="muted" style={{ marginTop: 5, fontSize: 12.5 }}>{extra}</div>}
+        {unknown.map((c, i) => (
+          <div key={i} className="muted unknown-note"><span aria-hidden="true">∅</span> {c.text}</div>
+        ))}
         {caveats.length > 0 && (
           <div style={{ marginTop: 5 }}>
             {caveats.map((c, i) => (

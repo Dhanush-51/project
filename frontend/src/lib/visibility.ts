@@ -1,11 +1,12 @@
 import type { Memory, MemState } from '../api/types'
+import type { GraphMemory } from './graphTypes'
 
 /** Memories shown in views; "show history & rejected" off hides everything that is not live belief. */
-export const isVisible = (m: Memory, showAll: boolean): boolean =>
+export const isVisible = (m: Pick<GraphMemory, 'state'>, showAll: boolean): boolean =>
   showAll || m.state === 'current' || m.state === 'planned' || m.state === 'disputed'
 
 /** State of a memory as of a time-travel instant (null = live). */
-export function stateAt(m: Memory, at: number | null): MemState {
+export function stateAt(m: Pick<GraphMemory, 'state' | 'status' | 'valid_from' | 'valid_to'>, at: number | null): MemState {
   if (at == null || m.status === 'rejected' || m.status === 'invalidated') return m.state
   const from = m.valid_from ? Date.parse(m.valid_from) : -Infinity
   const to = m.valid_to ? Date.parse(m.valid_to) : Infinity

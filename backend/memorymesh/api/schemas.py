@@ -49,3 +49,17 @@ class SourceIn(BaseModel):
     name: str = Field(min_length=1)
     trust: float = Field(ge=0.0, le=1.0)
     kind: str = "unknown"
+
+
+class AliasIn(BaseModel):
+    alias: str = Field(min_length=1)
+    target: str = Field(min_length=1)
+
+
+class FindIn(BaseModel):
+    query: str = Field(min_length=1)
+    k: int = Field(3, ge=1, le=10)
+
+
+class NamespaceIn(BaseModel):
+    name: str = Field(min_length=1, max_length=64)

@@ -14,6 +14,7 @@ import { useStore } from './store/useStore'
 
 export default function App() {
   const refresh = useStore((s) => s.refresh)
+  const ns = useStore((s) => s.ns)
   useEffect(() => { void refresh() }, [refresh])
   useQueryParams()
 
@@ -29,7 +30,7 @@ export default function App() {
           <SourcesPanel />
         </div>
         <div className="col">
-          <CenterPanel />
+          <CenterPanel key={ns} />
         </div>
         <div className="col">
           <AskPanel />

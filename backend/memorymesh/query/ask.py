@@ -10,14 +10,24 @@ from memorymesh.core.calibration import probability
 from memorymesh.core.engine import MemoryMesh
 from memorymesh.core.engine.util import overlap
 from memorymesh.core.models import ACTIVE, DISPUTED, INVALIDATED, REJECTED, Memory, iso, parse_iso
+from memorymesh.core.schema import pretty_attr
 from memorymesh.nlp.extractor import ENVS, _temporal
 from memorymesh.query.compose import compose
 from memorymesh.query.diff import diff_query
 from memorymesh.query.facts import band, fact_dict
-from memorymesh.query.lookup import find_subject, pick_attributes
+from memorymesh.query.lookup import asked_attributes, find_subject, pick_attributes
 from memorymesh.query.patterns import DIFF_RE, PROFILE_RE
 from memorymesh.query.profile import profile
+from memorymesh.query.semantic import confident_entity
 from memorymesh.query.text import HISTORY_WORDS, STOP, toks
+
+
+def _interpreted(mesh: MemoryMesh, text: str, hit: Dict[str, Any]) -> Dict[str, str]:
+    return {
+        "kind": "interpreted",
+        "text": f"Interpreted your description as {mesh.display(str(hit['entity']))} "
+        f"(similarity {float(hit['score']):.2f}); use the exact name to be sure.",
+    }
 
 
 def ask(mesh: MemoryMesh, question: str, context: Optional[List[str]] = None, as_of=None, k: int = 5) -> Dict[str, Any]:
@@ -28,8 +38,14 @@ def ask(mesh: MemoryMesh, question: str, context: Optional[List[str]] = None, as
     pm = PROFILE_RE.match(question)
     if pm:
         ps = find_subject(mesh, pm.group("rest"))
+        hit = None if ps else confident_entity(mesh, pm.group("rest"))
+        if hit:
+            ps = str(hit["entity"])
         if ps:
-            return profile(mesh, ps, parse_iso(as_of) if as_of else now, context)
+            out = profile(mesh, ps, parse_iso(as_of) if as_of else now, context)
+            if hit:
+                out["caveats"].insert(0, _interpreted(mesh, pm.group("rest"), hit))
+            return out
     clean_q, tinfo = _temporal(question, now)
     window = None
     at = parse_iso(as_of) if as_of else now
@@ -42,6 +58,9 @@ def ask(mesh: MemoryMesh, question: str, context: Optional[List[str]] = None, as
     ctxq = set(context or []) | {ENVS[w] for w in re.findall(r"[a-z]+", ql) if w in ENVS}
 
     subj = find_subject(mesh, question)
+    hit = None if subj else confident_entity(mesh, question)
+    if hit:
+        subj = str(hit["entity"])
     res: Dict[str, Any] = {
         "question": question,
         "at": iso(at),
@@ -84,7 +103,12 @@ def ask(mesh: MemoryMesh, question: str, context: Optional[List[str]] = None, as
 
     attrs = pick_attributes(mesh, subj, qtok)
     res["subject_name"] = mesh.display(subj)
-    allm = [m for m in mesh.memories_of(subj) if not attrs or m.attribute in attrs]
+    unknown = None
+    if not attrs:  # nothing the entity holds matches: is the question about something it has no record of?
+        asked = asked_attributes(qtok)
+        if asked and not any(m.attribute in asked for m in mesh.memories_of(subj)):
+            unknown = asked[0]
+    allm = [m for m in mesh.memories_of(subj) if (not attrs and not unknown) or m.attribute in attrs]
     res["attribute"] = attrs[0] if len(attrs) == 1 else (attrs or None)
 
     def holds(m: Memory) -> bool:
@@ -116,6 +140,14 @@ def ask(mesh: MemoryMesh, question: str, context: Optional[List[str]] = None, as
     hist_pool.sort(key=lambda m: m.valid_from or datetime.min)
     res["history"] = [fact_dict(mesh, m, at) for m in hist_pool]
     res["answer"], res["summary"], res["caveats"] = compose(mesh, res, facts_m, at, window, history_mode, note)
+    if unknown:
+        known = sorted({pretty_attr(m.attribute) for m in mesh.memories_of(subj) if m.status in (ACTIVE, DISPUTED)})
+        res["answer"] = res["summary"] = f"I have no {pretty_attr(unknown)} recorded for {res['subject_name']}." + (
+            f" What I do know about it: {', '.join(known)}." if known else ""
+        )
+        res["caveats"] = [{"kind": "unknown_attribute", "text": f"no {pretty_attr(unknown)} on record"}]
+    if hit:
+        res["caveats"].insert(0, _interpreted(mesh, question, hit))
     if facts_m:
         res["confidence"] = round(mesh.conf(facts_m[0], at), 3)
         res["confidence_label"] = band(res["confidence"])

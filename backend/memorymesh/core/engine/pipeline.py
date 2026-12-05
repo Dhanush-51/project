@@ -39,6 +39,7 @@ class PipelineMixin:
                 if pm:
                     deps.append(pm)
             self._apply(c, source, at, context, deps, c.sentence or text)
+        self._trace_step(start)
         return self.decisions[start:]
 
     def preview(
@@ -74,6 +75,9 @@ class PipelineMixin:
         mini._vol_changes, mini._vol_exposure = dict(self._vol_changes), dict(self._vol_exposure)
         mini._values = {a: set(v) for a, v in self._values.items() if a in {k[1] for k in keys}}
         mini._seen = {k: list(self._seen[k]) for k in keys if k in self._seen}
+        for key in mini.entities:
+            mini._bucket(key)
+        mini._tracing = False  # a dry run must not leave a replay trace
         mini._reindex()
         return mini.ingest(text, source, observed_at, context)
 

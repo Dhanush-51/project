@@ -6,8 +6,8 @@ from typing import Dict, List, Optional
 
 from memorymesh.core.engine import MemoryMesh
 from memorymesh.core.models import canon
-from memorymesh.core.schema import spec_for
-from memorymesh.query.text import toks
+from memorymesh.core.schema import SPECS, spec_for
+from memorymesh.query.text import STOP, toks
 
 
 def find_subject(mesh: MemoryMesh, question: str) -> Optional[str]:
@@ -19,6 +19,15 @@ def find_subject(mesh: MemoryMesh, question: str) -> Optional[str]:
             key = mesh.aliases.get(g, g)
             if key in mesh.entities:
                 return key
+    if mesh.p.fuzzy_entities:  # second pass: abbreviation / typo variants ("srv-a" for "Server A")
+        for n in range(min(4, len(words)), 0, -1):
+            for i in range(len(words) - n + 1):
+                gram = words[i : i + n]
+                if all(w in STOP for w in gram):
+                    continue
+                key = mesh._resolve(" ".join(gram))
+                if key in mesh.entities:
+                    return key
     return None
 
 
@@ -36,3 +45,16 @@ def pick_attributes(mesh: MemoryMesh, subj: str, q: set) -> List[str]:
         return []
     top = max(scores.values())
     return [a for a, s in scores.items() if s == top]
+
+
+GENERIC_KEYWORDS = {"do", "run", "runs", "use", "uses", "using", "tool", "tools", "depend", "up", "down"}
+
+
+def asked_attributes(q: set) -> List[str]:
+    """Schema attributes the question is evidently about (by their everyday words), whether or not an entity has them."""
+    out = []
+    for attr, spec in SPECS.items():
+        kws = {toks(k)[0] for k in spec.keywords if k not in GENERIC_KEYWORDS}
+        if q & kws or q & set(toks(attr.replace("_", " "))):
+            out.append(attr)
+    return out

@@ -54,6 +54,10 @@ class MemoryMesh(
         self.decisions: List[Decision] = []
         self.entities: Dict[str, str] = {}
         self.aliases: Dict[str, str] = {}
+        self.entity_merges: List[Dict] = []  # automatic fuzzy merges, kept for audit / undo
+        self._id_buckets: Dict[tuple, List[str]] = {}  # identifier-token signature -> entity keys (fuzzy prefilter)
+        self.trace: List[Dict] = []  # one light state patch per operation, for step-by-step replay
+        self._tracing = True
         self._sim_now: Optional[datetime] = None
         self._n_mem = 0
         self._n_dec = 0

@@ -33,6 +33,8 @@ class PersistenceMixin:
             "vol_changes": self._vol_changes,
             "vol_exposure": self._vol_exposure,
             "values": {k: sorted(v) for k, v in self._values.items()},
+            "entity_merges": self.entity_merges,
+            "trace": self.trace,
         }
 
     @classmethod
@@ -46,6 +48,9 @@ class PersistenceMixin:
         mesh.edges, mesh.entities, mesh.aliases = d["edges"], d["entities"], d.get("aliases", {})
         mesh.decisions = [Decision.from_dict(x) for x in d["decisions"]]
         mesh._sim_now, mesh._n_mem, mesh._n_dec = parse_iso(d.get("sim_now")), d["n_mem"], d["n_dec"]
+        mesh.entity_merges, mesh.trace = d.get("entity_merges", []), d.get("trace", [])
+        for key in mesh.entities:
+            mesh._bucket(key)
         mesh._reindex()
         mesh._vol_changes, mesh._vol_exposure = d.get("vol_changes", {}), d.get("vol_exposure", {})
         mesh._values = {k: set(v) for k, v in d.get("values", {}).items()}

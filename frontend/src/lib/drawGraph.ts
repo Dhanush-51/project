@@ -83,8 +83,10 @@ export function drawGraph(canvas: HTMLCanvasElement, g: Graph, o: DrawOpts, th: 
       c.strokeStyle = col; c.lineWidth = 1.5; c.beginPath()
       c.moveTo(x + 6, y + 23); c.lineTo(x + 6 + Math.min(84, c.measureText(val).width), y + 23); c.stroke()
     }
-    c.fillStyle = th.soft; c.fillRect(x + 6, y + h - 7, w - 12, 3)
-    c.fillStyle = col; c.fillRect(x + 6, y + h - 7, (w - 12) * m.confidence, 3)
+    if (m.confidence != null) {
+      c.fillStyle = th.soft; c.fillRect(x + 6, y + h - 7, w - 12, 3)
+      c.fillStyle = col; c.fillRect(x + 6, y + h - 7, (w - 12) * m.confidence, 3)
+    }
     if (m.review) { c.font = '13px system-ui'; c.fillStyle = th.text; c.fillText('⚠', x + w - 16, y + 14) }
     c.globalAlpha = 1
     const pt = o.pulses[m.id]
